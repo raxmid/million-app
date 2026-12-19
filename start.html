@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f0d0b">
+<title>MILLION</title>
+<script>
+  // Avval tanlangan rejim bo'lsa, darhol o'shanga o'tamiz
+  const saved = localStorage.getItem('million_mode');
+  if (saved && !location.search.includes('choose')) location.replace(saved);
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Playfair+Display:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<style>
+  .box p { color: var(--muted); margin: 26px 0 22px; }
+  .role { display: flex; align-items: center; gap: 16px; width: 100%; text-align: left; padding: 18px 20px; margin-bottom: 12px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 20px; animation: rise .4s both; transition: border-color .2s, transform .1s; }
+  .role:active { transform: scale(.98); }
+  .role:hover { border-color: var(--gold); }
+  .role .ic { width: 52px; height: 52px; border-radius: 16px; display: grid; place-items: center; font-size: 26px; background: var(--bg2); flex: none; }
+  .role.main .ic { background: linear-gradient(135deg, var(--gold2), var(--gold)); }
+  .role b { display: block; font-size: 17px; }
+  .role small { color: var(--muted); }
+</style>
+</head>
+<body>
+<section class="login">
+  <div class="box">
+    <div class="logo">MILLION<small>RESTAURANT</small></div>
+    <p>Kim sifatida foydalanasiz?</p>
+    <button class="role main" data-go="waiter.html" style="animation-delay:.05s"><span class="ic">🤵</span><span><b>Ofitsiant</b><small>Stol buyurtmalarini olish</small></span></button>
+    <button class="role" data-go="admin.html" style="animation-delay:.1s"><span class="ic">⚙️</span><span><b>Admin panel</b><small>Menyu, buyurtmalar, sozlamalar</small></span></button>
+    <button class="role" data-go="index.html" style="animation-delay:.15s"><span class="ic">🛵</span><span><b>Onlayn buyurtma</b><small>Uyga yetkazib berish</small></span></button>
+  </div>
+</section>
+<script>
+  document.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => {
+    localStorage.setItem('million_mode', b.dataset.go);
+    location.href = b.dataset.go;
+  }));
+</script>
+</body>
+</html>

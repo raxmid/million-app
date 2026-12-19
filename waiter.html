@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f0d0b">
+<title>MILLION — Ofitsiant</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Playfair+Display:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<style>
+  .who { font-size: 13px; color: var(--muted); text-align: right; }
+  .who b { color: var(--text); display: block; font-size: 14px; }
+  .tabs { display: flex; gap: 6px; padding: 12px 18px 0; }
+  .tabs button { flex: 1; padding: 11px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); color: var(--muted); font-weight: 600; }
+  .tabs button.active { color: #1a1408; background: var(--gold); border-color: var(--gold); }
+  .section-title { padding: 18px 18px 4px; font-family: var(--display); font-size: 22px; }
+  .tables { display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 10px; padding: 12px 18px 120px; }
+  .table { aspect-ratio: 1; border-radius: 18px; background: var(--card); border: 1px solid var(--line); display: grid; place-items: center; position: relative; animation: rise .3s both; }
+  .table b { font-size: 26px; font-family: var(--display); }
+  .table small { position: absolute; bottom: 8px; font-size: 10px; color: var(--muted); letter-spacing: .1em; }
+  .table.busy { border-color: var(--gold); background: linear-gradient(160deg, rgba(224,179,84,.18), var(--card)); }
+  .table.busy::after { content: ''; position: absolute; top: 9px; right: 9px; width: 8px; height: 8px; border-radius: 50%; background: var(--gold); box-shadow: 0 0 10px var(--gold); }
+  .tablebar { display: flex; align-items: center; gap: 10px; padding: 12px 18px 0; }
+  .tablebar .pill { padding: 8px 14px; border-radius: 12px; background: var(--gold); color: #1a1408; font-weight: 700; }
+  .table small.sum { bottom: 6px; color: var(--gold2); font-weight: 600; letter-spacing: 0; }
+  .bill { margin: 14px 18px 4px; background: var(--card); border: 1px solid var(--gold); border-radius: var(--radius); padding: 14px 16px; animation: rise .3s both; }
+  .bill .h { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+  .bill .h b { font-family: var(--display); font-size: 18px; }
+  .bill .it { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .bill .it span { flex: 1; }
+  .bill .it small { color: var(--muted); }
+  .bill .foot { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; gap: 10px; }
+  .ocard { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; margin: 0 18px 12px; animation: rise .3s both; }
+  .ocard .h { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .ocard .h b { font-family: var(--display); font-size: 18px; }
+  .ocard ul { margin: 0; padding-left: 18px; color: var(--muted); }
+  .ocard ul b { color: var(--text); }
+  .tg { font-size: 12px; margin-top: 8px; }
+</style>
+</head>
+<body>
+
+<!-- Kirish -->
+<section class="login" id="loginView">
+  <div class="box">
+    <div class="logo">MILLION<small>OFITSIANT</small></div>
+    <p style="color:var(--muted);margin-top:22px">PIN kodingizni kiriting</p>
+    <div class="dots" id="dots"><i></i><i></i><i></i><i></i></div>
+    <div class="pinpad" id="pinpad"></div>
+    <a href="#" id="switchMode" style="display:inline-block;margin-top:26px;color:var(--muted);font-size:13px">← Boshqa rejimni tanlash</a>
+  </div>
+</section>
+
+<!-- Asosiy -->
+<section id="appView" class="hidden">
+  <header class="topbar">
+    <div class="logo">MILLION<small>OFITSIANT</small></div>
+    <div class="who"><b id="waiterName"></b><a href="#" id="logout">Chiqish</a></div>
+  </header>
+  <div class="tabs"><button class="active" data-tab="new">Yangi buyurtma</button><button data-tab="mine">Buyurtmalarim</button></div>
+
+  <div id="tabNew">
+    <div id="stepTables">
+      <div class="section-title">Stolni tanlang</div>
+      <div class="tables" id="tables"></div>
+    </div>
+    <div id="stepMenu" class="hidden">
+      <div class="tablebar"><button class="btn btn-ghost btn-sm" id="backTables">← Stollar</button><span class="pill" id="tablePill"></span></div>
+      <div id="bill"></div>
+      <nav class="chips" id="chips"></nav>
+      <main class="grid" id="grid"></main>
+    </div>
+  </div>
+
+  <div id="tabMine" class="hidden" style="padding-top:14px;padding-bottom:40px"><div id="myOrders"></div></div>
+</section>
+
+<button class="cartbar" id="cartbar">
+  <span><span class="count" id="cartCount">0</span>Buyurtmani ko'rish</span>
+  <span id="cartTotal">0</span>
+</button>
+<div class="overlay" id="overlay"></div>
+<div class="sheet" id="sheet"><div class="grip"></div><div id="sheetBody"></div></div>
+
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script>
+const TK = 'million_waiter';  // PIN saqlanadi
+let MENU = { categories: [], products: [], settings: {} };
+let table = null, activeCat = 'all', cart = {}, myOrders = [], openTables = [], bill = null;
+const PIN = () => localStorage.getItem(TK);
+
+// ---- PIN kirish ----
+let pin = '';
+$('#pinpad').innerHTML = [1,2,3,4,5,6,7,8,9,'C',0,'⌫'].map(k => `<button data-k="${k}">${k}</button>`).join('');
+$('#pinpad').addEventListener('click', async e => {
+  const k = e.target.closest('button')?.dataset.k; if (k === undefined) return;
+  if (k === 'C') pin = ''; else if (k === '⌫') pin = pin.slice(0, -1); else if (pin.length < 6) pin += k;
+  drawDots();
+  if (pin.length >= 4) tryLogin();
+});
+document.addEventListener('keydown', e => {
+  if ($('#loginView').classList.contains('hidden')) return;
+  if (/^\d$/.test(e.key) && pin.length < 6) { pin += e.key; drawDots(); if (pin.length >= 4) tryLogin(); }
+  if (e.key === 'Backspace') { pin = pin.slice(0, -1); drawDots(); }
+});
+function drawDots() {
+  const n = Math.max(4, pin.length);
+  $('#dots').innerHTML = Array.from({ length: n }, (_, i) => `<i class="${i < pin.length ? 'on' : ''}"></i>`).join('');
+}
+let loginTimer;
+function tryLogin() {
+  clearTimeout(loginTimer);
+  loginTimer = setTimeout(async () => {
+    const attempt = pin;
+    try {
+      const r = await db.rpc('waiter_login', { p_pin: attempt });
+      localStorage.setItem(TK, attempt); localStorage.setItem(TK + '_name', r.name);
+      pin = ''; drawDots(); start();
+    } catch (err) {
+      if (attempt.length < 6 && pin === attempt) return; // 5-6 xonali PIN bo'lishi mumkin
+      $('#dots').classList.add('shake'); setTimeout(() => $('#dots').classList.remove('shake'), 400);
+      toast(err.message, 'err'); pin = ''; drawDots();
+    }
+  }, 350);
+}
+$('#logout').addEventListener('click', e => { e.preventDefault(); localStorage.removeItem(TK); location.reload(); });
+$('#switchMode').addEventListener('click', e => { e.preventDefault(); goHome(); });
+
+// ---- Asosiy ----
+async function start() {
+  if (!localStorage.getItem(TK)) return;
+  $('#loginView').classList.add('hidden'); $('#appView').classList.remove('hidden');
+  $('#waiterName').textContent = localStorage.getItem(TK + '_name');
+  MENU = await loadMenu();
+  await loadMine();
+  renderTables(); renderChips();
+}
+function pinError(e) { if (/PIN/.test(e.message)) { localStorage.removeItem(TK); location.reload(); return true; } return false; }
+async function loadMine() {
+  try {
+    [myOrders, openTables] = await Promise.all([
+      db.rpc('waiter_orders', { p_pin: PIN() }),
+      db.rpc('waiter_open_tables', { p_pin: PIN() }),
+    ]);
+  } catch (e) { pinError(e); }
+}
+
+$$('.tabs button').forEach(b => b.addEventListener('click', async () => {
+  $$('.tabs button').forEach(x => x.classList.toggle('active', x === b));
+  const mine = b.dataset.tab === 'mine';
+  $('#tabNew').classList.toggle('hidden', mine); $('#tabMine').classList.toggle('hidden', !mine);
+  if (mine) { await loadMine(); renderMine(); }
+  renderCartBar();
+}));
+
+function renderTables() {
+  const busy = new Map(openTables.map(o => [o.table_no, o]));
+  $('#tables').innerHTML = Array.from({ length: MENU.settings.tables }, (_, i) => i + 1)
+    .map(n => `<button class="table ${busy.has(n) ? 'busy' : ''}" data-t="${n}" style="animation-delay:${Math.min(n, 30) * 12}ms"><b>${n}</b>${busy.has(n)
+      ? `<small class="sum">${Math.round(busy.get(n).total / 1000)} ming</small>` : '<small>STOL</small>'}</button>`).join('');
+}
+$('#tables').addEventListener('click', e => {
+  const b = e.target.closest('.table'); if (!b) return;
+  table = Number(b.dataset.t); cart = {};
+  $('#tablePill').textContent = 'Stol №' + table;
+  $('#stepTables').classList.add('hidden'); $('#stepMenu').classList.remove('hidden');
+  bill = null; renderBill(); loadBill();
+  renderGrid(); renderCartBar(); scrollTo(0, 0);
+});
+
+// ---- Stol hisobi: mavjud buyurtma, otkaz, yopish ----
+async function loadBill() {
+  const t = table;
+  try { const b = await db.rpc('waiter_table_order', { p_pin: PIN(), p_table: t }); if (t === table) { bill = b; renderBill(); } }
+  catch (e) { if (!pinError(e)) toast(e.message, 'err'); }
+}
+function renderBill() {
+  if (!bill) { $('#bill').innerHTML = ''; return; }
+  $('#bill').innerHTML = `
+    <div class="bill">
+      <div class="h"><b>Stol hisobi · #${bill.number}</b><span class="badge st-${bill.status}">${STATUS_LABEL[bill.status]}</span></div>
+      ${bill.items.map(i => `
+        <div class="it"><span><b>${escapeHtml(i.name)}</b> × ${i.qty}<br><small>${money(i.price * i.qty)}</small></span>
+        <button class="btn btn-red btn-sm" data-otkaz="${i.id}">− Otkaz</button></div>`).join('')}
+      <div class="foot"><b class="price" style="font-size:17px">Jami: ${money(bill.total)}</b>
+        <button class="btn btn-ghost btn-sm" id="closeBill">💳 Hisobni yopish</button></div>
+      <div style="color:var(--muted);font-size:12px;margin-top:8px">Yangi taom qo'shsangiz, shu hisobga qo'shiladi va oshxonaga faqat yangilari boradi.</div>
+    </div>`;
+}
+$('#bill').addEventListener('click', async e => {
+  const ot = e.target.closest('[data-otkaz]'), cl = e.target.closest('#closeBill');
+  if (ot) {
+    const it = bill.items.find(i => i.id === ot.dataset.otkaz);
+    if (!confirm(`"${it.name}" dan 1 tasini otkaz qilasizmi? Oshxonaga xabar boradi.`)) return;
+    ot.disabled = true;
+    try {
+      const r = await db.rpc('waiter_cancel_item', { p_pin: PIN(), p_order: bill.id, p_product: it.id, p_qty: 1 });
+      toast(`❌ ${it.name} × 1 otkaz qilindi`);
+      bill = r.status === 'cancelled' ? null : r; renderBill(); loadMine();
+    } catch (err) { ot.disabled = false; if (!pinError(err)) toast(err.message, 'err'); }
+  }
+  if (cl) {
+    if (!confirm(`Stol №${table} hisobi yopilsinmi? (Mijoz to'lov qildi)`)) return;
+    try {
+      await db.rpc('waiter_close_order', { p_pin: PIN(), p_order: bill.id });
+      toast(`✓ Stol №${table} hisobi yopildi. Stol bo'sh`);
+      table = null; cart = {}; bill = null;
+      $('#stepMenu').classList.add('hidden'); $('#stepTables').classList.remove('hidden');
+      await loadMine(); renderTables(); renderCartBar();
+    } catch (err) { if (!pinError(err)) toast(err.message, 'err'); }
+  }
+});
+$('#backTables').addEventListener('click', () => {
+  if (Object.keys(cart).length && !confirm("Tanlangan mahsulotlar o'chib ketadi. Davom etasizmi?")) return;
+  table = null; cart = {};
+  $('#stepMenu').classList.add('hidden'); $('#stepTables').classList.remove('hidden');
+  renderTables(); renderCartBar();
+});
+
+function renderChips() {
+  const used = MENU.categories.filter(c => MENU.products.some(p => p.category_id === c.id));
+  $('#chips').innerHTML = [`<button class="chip ${activeCat === 'all' ? 'active' : ''}" data-c="all">✨ Barchasi</button>`]
+    .concat(used.map(c => `<button class="chip ${activeCat === c.id ? 'active' : ''}" data-c="${c.id}">${escapeHtml(c.emoji)} ${escapeHtml(c.name)}</button>`)).join('');
+}
+$('#chips').addEventListener('click', e => {
+  const b = e.target.closest('.chip'); if (!b) return;
+  activeCat = b.dataset.c; renderChips(); renderGrid();
+});
+
+function qtyControl(p) {
+  const q = cart[p.id] || 0;
+  return q
+    ? `<div class="qty"><button data-a="minus" data-id="${p.id}">−</button><span>${q}</span><button class="plus" data-a="plus" data-id="${p.id}">+</button></div>`
+    : `<button class="add" data-a="plus" data-id="${p.id}">+</button>`;
+}
+function renderGrid() {
+  const list = MENU.products.filter(p => activeCat === 'all' || p.category_id === activeCat);
+  $('#grid').innerHTML = list.map((p, i) => `
+    <article class="pcard" style="animation-delay:${Math.min(i, 12) * 25}ms">
+      <div class="pimg">${productImage(p, MENU.categories)}</div>
+      <div class="pbody">
+        <div class="pname">${escapeHtml(p.name)}</div>
+        <div class="prow"><span class="price">${money(p.price)}</span><span data-ctl="${p.id}">${qtyControl(p)}</span></div>
+      </div>
+    </article>`).join('');
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-a]'); if (!b) return;
+  const id = b.dataset.id;
+  cart[id] = Math.max(0, Math.min(99, (cart[id] || 0) + (b.dataset.a === 'plus' ? 1 : -1)));
+  if (!cart[id]) delete cart[id];
+  const p = MENU.products.find(x => x.id === id);
+  const ctl = $(`[data-ctl="${id}"]`); if (ctl && p) ctl.innerHTML = qtyControl(p);
+  renderCartBar();
+  if ($('#sheet').classList.contains('show')) renderCart();
+});
+
+const cartItems = () => Object.entries(cart).map(([id, qty]) => ({ p: MENU.products.find(x => x.id === id), qty })).filter(x => x.p);
+const total = () => cartItems().reduce((s, x) => s + x.p.price * x.qty, 0);
+function renderCartBar() {
+  const n = cartItems().reduce((s, x) => s + x.qty, 0);
+  $('#cartCount').textContent = n; $('#cartTotal').textContent = money(total());
+  const onMenu = table && !$('#tabNew').classList.contains('hidden');
+  $('#cartbar').classList.toggle('show', !!(n && onMenu && !$('#sheet').classList.contains('show')));
+}
+function openSheet() { $('#overlay').classList.add('show'); $('#sheet').classList.add('show'); renderCartBar(); }
+function closeSheet() { $('#overlay').classList.remove('show'); $('#sheet').classList.remove('show'); renderCartBar(); }
+$('#overlay').addEventListener('click', closeSheet);
+$('#cartbar').addEventListener('click', () => { renderCart(); openSheet(); });
+
+function renderCart() {
+  const items = cartItems();
+  if (!items.length) { closeSheet(); return; }
+  const note = $('#note')?.value || '';
+  $('#sheetBody').innerHTML = `
+    <h2>Stol №${table}${bill ? ' · qo\'shimcha' : ''}</h2>
+    ${items.map(({ p, qty }) => `
+      <div class="cline">
+        <div class="thumb">${productImage(p, MENU.categories)}</div>
+        <div class="info"><div>${escapeHtml(p.name)}</div><div>${money(p.price * qty)}</div></div>
+        <div class="qty"><button data-a="minus" data-id="${p.id}">−</button><span>${qty}</span><button class="plus" data-a="plus" data-id="${p.id}">+</button></div>
+      </div>`).join('')}
+    <div class="sumrow total"><span>Jami</span><span>${money(total())}</span></div>
+    <label>Oshxonaga izoh (ixtiyoriy)</label><input id="note" maxlength="300" placeholder="Masalan: achchiq bo'lmasin" value="${escapeHtml(note)}">
+    <button class="btn btn-gold btn-block" style="margin-top:18px;padding:16px" id="confirmBtn">✓ Tasdiqlash va oshxonaga yuborish</button>`;
+  $('#confirmBtn').addEventListener('click', confirmOrder);
+}
+
+async function confirmOrder() {
+  const btn = $('#confirmBtn'); btn.disabled = true; btn.textContent = 'Yuborilmoqda...';
+  try {
+    const r = await db.rpc('waiter_place_order', {
+      p_pin: PIN(), p_table: table, p_note: $('#note').value,
+      p_items: cartItems().map(x => ({ id: x.p.id, qty: x.qty })),
+    });
+    r.telegram === 'off' ? toast('Buyurtma saqlandi, lekin Telegram bot hali sozlanmagan', 'err')
+      : toast(r.added ? `✓ Stol №${table} hisobiga qo'shildi, oshxonaga yuborildi` : `✓ Stol №${table} buyurtmasi oshxonaga yuborildi`);
+    cart = {}; table = null; closeSheet();
+    $('#stepMenu').classList.add('hidden'); $('#stepTables').classList.remove('hidden');
+    await loadMine(); renderTables();
+  } catch (e) {
+    toast(e.message, 'err'); btn.disabled = false; btn.textContent = '✓ Tasdiqlash va oshxonaga yuborish';
+    pinError(e);
+  }
+}
+
+function renderMine() {
+  $('#myOrders').innerHTML = myOrders.length ? myOrders.map(o => `
+    <div class="ocard">
+      <div class="h"><b>Stol №${o.table_no}</b><span class="badge st-${o.status}">${STATUS_LABEL[o.status]}</span></div>
+      <div style="color:var(--muted);font-size:13px;margin-bottom:6px">#${o.number} · ${timeOf(o.created_at)}</div>
+      <ul>${o.items.map(i => `<li><b>${escapeHtml(i.name)}</b> × ${i.qty}</li>`).join('')}</ul>
+      ${o.note ? `<div style="margin-top:6px;font-size:13px">📝 ${escapeHtml(o.note)}</div>` : ''}
+      <div style="display:flex;justify-content:space-between;margin-top:10px"><span class="tg" style="color:${tgLabel(o.telegram).ok ? 'var(--green)' : 'var(--red)'}">${escapeHtml(tgLabel(o.telegram).text)}</span><b class="price">${money(o.total)}</b></div>
+    </div>`).join('') : `<div class="empty">Bugun hali buyurtma yo'q</div>`;
+}
+
+setInterval(async () => { if (localStorage.getItem(TK) && !$('#appView').classList.contains('hidden')) { await loadMine(); if (!table) renderTables(); if (!$('#tabMine').classList.contains('hidden')) renderMine(); } }, 20000);
+drawDots();
+start().catch(() => {});
+// Android "orqaga" tugmasi: avval oynani yopadi / stollarga qaytadi
+window.millionBack = () => {
+  if ($('#sheet').classList.contains('show')) { closeSheet(); return true; }
+  if (typeof table !== 'undefined' && table) { $('#backTables').click(); return true; }
+  return false;
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,611 @@
+-- =====================================================================
+--  MILLION — restoran ilovasi uchun Supabase bazasi
+--  Supabase → SQL Editor → New query → shu faylni to'liq qo'ying → RUN
+--  (Qayta ishga tushirsa ham xavfsiz: mavjud ma'lumotlar o'chmaydi)
+-- =====================================================================
+
+create extension if not exists pgcrypto with schema extensions;
+create extension if not exists pg_net;
+
+-- ---------- Jadvallar ----------
+create table if not exists public.settings (
+  id int primary key default 1 check (id = 1),
+  restaurant_name text not null default 'MILLION',
+  phone text not null default '+998 90 000 00 00',
+  address text not null default 'Toshkent shahri',
+  tables int not null default 20 check (tables between 1 and 200),
+  delivery_fee int not null default 15000 check (delivery_fee >= 0)
+);
+insert into public.settings (id) values (1) on conflict do nothing;
+
+create table if not exists public.categories (
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (length(name) between 1 and 40),
+  emoji text not null default '🍴',
+  sort int not null default 0,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.products (
+  id uuid primary key default gen_random_uuid(),
+  category_id uuid not null references public.categories(id) on delete restrict,
+  name text not null check (length(name) between 1 and 80),
+  description text not null default '',
+  price int not null check (price >= 0),
+  image_url text not null default '',
+  available boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.admins (
+  user_id uuid primary key
+);
+
+create table if not exists public.waiters (
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (length(name) between 1 and 40),
+  pin_hash text not null,
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.telegram_settings (
+  id int primary key default 1 check (id = 1),
+  bot_token text not null default '',
+  chat_id text not null default ''
+);
+insert into public.telegram_settings (id) values (1) on conflict do nothing;
+
+create sequence if not exists public.order_number_seq;
+create table if not exists public.orders (
+  id uuid primary key default gen_random_uuid(),
+  number int not null default nextval('public.order_number_seq'),
+  type text not null check (type in ('dine-in', 'delivery')),
+  status text not null default 'new' check (status in ('new','cooking','ready','done','cancelled')),
+  table_no int,
+  waiter_id uuid references public.waiters(id) on delete set null,
+  waiter_name text,
+  customer_name text,
+  customer_phone text,
+  customer_address text,
+  note text not null default '',
+  items jsonb not null,
+  subtotal int not null,
+  delivery_fee int not null default 0,
+  total int not null,
+  telegram_request_id bigint,
+  created_at timestamptz not null default now()
+);
+create index if not exists orders_created_idx on public.orders (created_at desc);
+
+-- ---------- Ruxsatlar (RLS) ----------
+create or replace function public.is_admin() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.admins where user_id = auth.uid());
+$$;
+
+alter table public.settings enable row level security;
+alter table public.categories enable row level security;
+alter table public.products enable row level security;
+alter table public.admins enable row level security;
+alter table public.waiters enable row level security;
+alter table public.telegram_settings enable row level security;
+alter table public.orders enable row level security;
+
+drop policy if exists "read settings" on public.settings;
+create policy "read settings" on public.settings for select using (true);
+drop policy if exists "admin settings" on public.settings;
+create policy "admin settings" on public.settings for update using (public.is_admin()) with check (public.is_admin());
+
+drop policy if exists "read categories" on public.categories;
+create policy "read categories" on public.categories for select using (true);
+drop policy if exists "admin categories" on public.categories;
+create policy "admin categories" on public.categories for all using (public.is_admin()) with check (public.is_admin());
+
+drop policy if exists "read products" on public.products;
+create policy "read products" on public.products for select using (available or public.is_admin());
+drop policy if exists "admin products" on public.products;
+create policy "admin products" on public.products for all using (public.is_admin()) with check (public.is_admin());
+
+drop policy if exists "admin self" on public.admins;
+create policy "admin self" on public.admins for select using (user_id = auth.uid());
+
+drop policy if exists "admin waiters" on public.waiters;
+create policy "admin waiters" on public.waiters for select using (public.is_admin());
+drop policy if exists "admin waiters delete" on public.waiters;
+create policy "admin waiters delete" on public.waiters for delete using (public.is_admin());
+drop policy if exists "admin waiters update" on public.waiters;
+create policy "admin waiters update" on public.waiters for update using (public.is_admin()) with check (public.is_admin());
+
+drop policy if exists "admin telegram" on public.telegram_settings;
+create policy "admin telegram" on public.telegram_settings for all using (public.is_admin()) with check (public.is_admin());
+
+drop policy if exists "admin orders" on public.orders;
+create policy "admin orders" on public.orders for select using (public.is_admin());
+drop policy if exists "admin orders update" on public.orders;
+create policy "admin orders update" on public.orders for update using (public.is_admin()) with check (public.is_admin());
+
+-- Jadvallarga to'g'ridan-to'g'ri yozishni faqat RLS orqali qoldiramiz
+revoke all on public.waiters, public.telegram_settings, public.admins from anon;
+grant select, insert, update, delete on public.settings, public.categories, public.products, public.waiters,
+  public.telegram_settings, public.orders to authenticated;
+grant select on public.admins to authenticated;
+grant select on public.settings, public.categories, public.products to anon;
+
+-- ---------- Telegram ----------
+create or replace function public._esc(t text) returns text language sql immutable as $$
+  select replace(replace(replace(coalesce(t, ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;');
+$$;
+
+create or replace function public._money(n int) returns text language sql immutable as $$
+  select trim(replace(to_char(n, 'FM999G999G999'), ',', ' ')) || ' so''m';
+$$;
+
+create or replace function public._order_text(o public.orders) returns text
+language plpgsql stable as $$
+declare
+  t text;
+  it jsonb;
+begin
+  if o.type = 'dine-in' then
+    t := '🍽 <b>STOL №' || o.table_no || '</b>  ·  Buyurtma #' || o.number || E'\n'
+      || '👤 Ofitsiant: ' || _esc(o.waiter_name) || E'\n';
+  else
+    t := '🛵 <b>YETKAZIB BERISH</b>  ·  Buyurtma #' || o.number || E'\n'
+      || '👤 ' || _esc(o.customer_name) || '  📞 ' || _esc(o.customer_phone) || E'\n'
+      || '📍 ' || _esc(o.customer_address) || E'\n';
+  end if;
+  t := t || '🕒 ' || to_char(o.created_at at time zone 'Asia/Tashkent', 'HH24:MI') || E'\n\n';
+  for it in select * from jsonb_array_elements(o.items) loop
+    t := t || '• <b>' || _esc(it->>'name') || '</b> × <b>' || (it->>'qty') || E'</b>\n';
+  end loop;
+  if coalesce(o.note, '') <> '' then t := t || E'\n📝 Izoh: ' || _esc(o.note) || E'\n'; end if;
+  t := t || E'\n💰 Jami: ' || _money(o.total);
+  return t;
+end $$;
+
+create or replace function public._send_telegram(p_text text) returns bigint
+language plpgsql security definer set search_path = public, extensions as $$
+declare
+  s public.telegram_settings;
+begin
+  select * into s from public.telegram_settings where id = 1;
+  if coalesce(s.bot_token, '') = '' or coalesce(s.chat_id, '') = '' then return null; end if;
+  return net.http_post(
+    url := 'https://api.telegram.org/bot' || s.bot_token || '/sendMessage',
+    body := jsonb_build_object('chat_id', s.chat_id, 'text', p_text, 'parse_mode', 'HTML'),
+    headers := '{"Content-Type": "application/json"}'::jsonb
+  );
+end $$;
+
+create or replace function public._order_to_telegram() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  update public.orders set telegram_request_id = public._send_telegram(public._order_text(new)) where id = new.id;
+  return null;
+end $$;
+
+drop trigger if exists order_to_telegram on public.orders;
+create trigger order_to_telegram after insert on public.orders
+  for each row execute function public._order_to_telegram();
+
+-- Telegram yuborilganini tekshirish: 'sent' | 'pending' | 'off' | xato matni
+create or replace function public._tg_status(p_req bigint) returns text
+language plpgsql stable security definer set search_path = public as $$
+declare r record;
+begin
+  if p_req is null then return 'off'; end if;
+  select status_code, content, error_msg into r from net._http_response where id = p_req;
+  if not found then return 'pending'; end if;
+  if r.status_code = 200 then return 'sent'; end if;
+  return coalesce((r.content::jsonb)->>'description', r.error_msg, 'HTTP ' || r.status_code);
+exception when others then
+  return coalesce(r.error_msg, 'xato');
+end $$;
+
+-- ---------- Buyurtma yaratish ----------
+create or replace function public._build_items(p_items jsonb, out items jsonb, out subtotal int)
+language plpgsql stable security definer set search_path = public as $$
+declare
+  it jsonb; p public.products; q int;
+begin
+  items := '[]'::jsonb; subtotal := 0;
+  if jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) = 0 then
+    raise exception 'Savat bo''sh';
+  end if;
+  if jsonb_array_length(p_items) > 60 then raise exception 'Juda ko''p mahsulot'; end if;
+  for it in select * from jsonb_array_elements(p_items) loop
+    select * into p from public.products where id = (it->>'id')::uuid and available;
+    if not found then raise exception 'Mahsulot topilmadi yoki mavjud emas'; end if;
+    q := floor((it->>'qty')::numeric);
+    if q is null or q < 1 or q > 99 then raise exception 'Noto''g''ri miqdor'; end if;
+    items := items || jsonb_build_object('id', p.id, 'name', p.name, 'price', p.price, 'qty', q);
+    subtotal := subtotal + p.price * q;
+  end loop;
+end $$;
+
+create or replace function public.place_delivery_order(p_name text, p_phone text, p_address text, p_note text, p_items jsonb)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  b record; fee int; o public.orders;
+begin
+  p_name := left(trim(coalesce(p_name, '')), 60);
+  p_phone := left(trim(coalesce(p_phone, '')), 30);
+  p_address := left(trim(coalesce(p_address, '')), 200);
+  if p_name = '' or p_phone = '' or p_address = '' then raise exception 'Ism, telefon va manzilni kiriting'; end if;
+  select * into b from public._build_items(p_items);
+  select delivery_fee into fee from public.settings where id = 1;
+  insert into public.orders (type, customer_name, customer_phone, customer_address, note, items, subtotal, delivery_fee, total)
+  values ('delivery', p_name, p_phone, p_address, left(coalesce(p_note, ''), 300), b.items, b.subtotal, fee, b.subtotal + fee)
+  returning * into o;
+  return jsonb_build_object('number', o.number, 'total', o.total);
+end $$;
+
+create or replace function public._waiter_by_pin(p_pin text) returns public.waiters
+language plpgsql security definer set search_path = public, extensions as $$
+declare w public.waiters;
+begin
+  select * into w from public.waiters where active and pin_hash = crypt(coalesce(p_pin, ''), pin_hash) limit 1;
+  if not found then
+    perform pg_sleep(0.7);
+    raise exception 'PIN kod noto''g''ri';
+  end if;
+  return w;
+end $$;
+
+create or replace function public.waiter_login(p_pin text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare w public.waiters;
+begin
+  w := public._waiter_by_pin(p_pin);
+  return jsonb_build_object('id', w.id, 'name', w.name);
+end $$;
+
+create or replace function public.waiter_place_order(p_pin text, p_table int, p_note text, p_items jsonb)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  w public.waiters; b record; n int; o public.orders;
+begin
+  w := public._waiter_by_pin(p_pin);
+  select tables into n from public.settings where id = 1;
+  if p_table is null or p_table < 1 or p_table > n then raise exception 'Stolni tanlang'; end if;
+  select * into b from public._build_items(p_items);
+  insert into public.orders (type, table_no, waiter_id, waiter_name, note, items, subtotal, total)
+  values ('dine-in', p_table, w.id, w.name, left(coalesce(p_note, ''), 300), b.items, b.subtotal, b.subtotal)
+  returning * into o;
+  return jsonb_build_object('id', o.id, 'number', o.number, 'total', o.total, 'telegram', public._tg_status(
+    (select telegram_request_id from public.orders where id = o.id)));
+end $$;
+
+create or replace function public.waiter_orders(p_pin text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare w public.waiters;
+begin
+  w := public._waiter_by_pin(p_pin);
+  return coalesce((
+    select jsonb_agg(to_jsonb(o) || jsonb_build_object('telegram', public._tg_status(o.telegram_request_id)) order by o.created_at desc)
+    from public.orders o
+    where o.waiter_id = w.id
+      and (o.created_at at time zone 'Asia/Tashkent')::date = (now() at time zone 'Asia/Tashkent')::date
+  ), '[]'::jsonb);
+end $$;
+
+-- ---------- Admin funksiyalari ----------
+-- Birinchi kirgan foydalanuvchi admin bo'ladi (keyingilar bo'lmaydi)
+create or replace function public.claim_admin() returns boolean
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null then return false; end if;
+  if exists (select 1 from public.admins where user_id = auth.uid()) then return true; end if;
+  if exists (select 1 from public.admins) then return false; end if;
+  insert into public.admins (user_id) values (auth.uid());
+  return true;
+end $$;
+
+create or replace function public.admin_orders(p_date date) returns jsonb
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'Ruxsat yo''q'; end if;
+  return coalesce((
+    select jsonb_agg(to_jsonb(o) || jsonb_build_object('telegram', public._tg_status(o.telegram_request_id)) order by o.created_at desc)
+    from public.orders o
+    where p_date is null or (o.created_at at time zone 'Asia/Tashkent')::date = p_date
+  ), '[]'::jsonb);
+end $$;
+
+create or replace function public.admin_resend(p_order uuid) returns bigint
+language plpgsql security definer set search_path = public as $$
+declare o public.orders; r bigint;
+begin
+  if not public.is_admin() then raise exception 'Ruxsat yo''q'; end if;
+  select * into o from public.orders where id = p_order;
+  r := public._send_telegram(public._order_text(o));
+  update public.orders set telegram_request_id = r where id = p_order;
+  return r;
+end $$;
+
+create or replace function public.admin_telegram_test() returns bigint
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'Ruxsat yo''q'; end if;
+  return public._send_telegram('✅ <b>' || _esc((select restaurant_name from public.settings where id = 1))
+    || E'</b> oshxona boti ulandi!\nBuyurtmalar shu yerga keladi.');
+end $$;
+
+create or replace function public.admin_telegram_status(p_req bigint) returns text
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'Ruxsat yo''q'; end if;
+  return public._tg_status(p_req);
+end $$;
+
+create or replace function public.admin_add_waiter(p_name text, p_pin text) returns uuid
+language plpgsql security definer set search_path = public, extensions as $$
+declare r uuid;
+begin
+  if not public.is_admin() then raise exception 'Ruxsat yo''q'; end if;
+  if coalesce(trim(p_name), '') = '' then raise exception 'Ismini kiriting'; end if;
+  if p_pin !~ '^\d{4,6}$' then raise exception 'PIN 4-6 ta raqam bo''lsin'; end if;
+  if exists (select 1 from public.waiters where pin_hash = crypt(p_pin, pin_hash)) then raise exception 'Bu PIN band'; end if;
+  insert into public.waiters (name, pin_hash) values (left(trim(p_name), 40), crypt(p_pin, gen_salt('bf'))) returning id into r;
+  return r;
+end $$;
+
+-- Funksiyalarga ruxsatlar
+revoke execute on all functions in schema public from public, anon, authenticated;
+grant execute on function public.is_admin() to anon, authenticated;
+grant execute on function public.place_delivery_order(text, text, text, text, jsonb) to anon, authenticated;
+grant execute on function public.waiter_login(text) to anon, authenticated;
+grant execute on function public.waiter_place_order(text, int, text, jsonb) to anon, authenticated;
+grant execute on function public.waiter_orders(text) to anon, authenticated;
+grant execute on function public.claim_admin() to authenticated;
+grant execute on function public.admin_orders(date) to authenticated;
+grant execute on function public.admin_resend(uuid) to authenticated;
+grant execute on function public.admin_telegram_test() to authenticated;
+grant execute on function public.admin_telegram_status(bigint) to authenticated;
+grant execute on function public.admin_add_waiter(text, text) to authenticated;
+
+-- ---------- Rasmlar uchun ombor (Storage) ----------
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('products', 'products', true, 5242880, array['image/jpeg', 'image/png', 'image/webp'])
+on conflict (id) do nothing;
+
+drop policy if exists "million admin upload" on storage.objects;
+create policy "million admin upload" on storage.objects for insert to authenticated
+  with check (bucket_id = 'products' and public.is_admin());
+drop policy if exists "million admin update" on storage.objects;
+create policy "million admin update" on storage.objects for update to authenticated
+  using (bucket_id = 'products' and public.is_admin());
+drop policy if exists "million admin delete" on storage.objects;
+create policy "million admin delete" on storage.objects for delete to authenticated
+  using (bucket_id = 'products' and public.is_admin());
+
+-- ---------- Boshlang'ich menyu (faqat baza bo'sh bo'lsa) ----------
+do $$
+declare c1 uuid; c2 uuid; c3 uuid; c4 uuid; c5 uuid;
+begin
+  if exists (select 1 from public.categories) then return; end if;
+  insert into public.categories (name, emoji, sort) values ('Milliy taomlar', '🍛', 1) returning id into c1;
+  insert into public.categories (name, emoji, sort) values ('Fast food', '🍔', 2) returning id into c2;
+  insert into public.categories (name, emoji, sort) values ('Salatlar', '🥗', 3) returning id into c3;
+  insert into public.categories (name, emoji, sort) values ('Ichimliklar', '🥤', 4) returning id into c4;
+  insert into public.categories (name, emoji, sort) values ('Shirinliklar', '🍰', 5) returning id into c5;
+  insert into public.products (category_id, name, price, description) values
+    (c1, 'Palov', 45000, 'Devzira guruch, qo''y go''shti, sabzi'),
+    (c1, 'Lag''mon', 38000, 'Qo''lda cho''zilgan xamir, go''sht va sabzavot'),
+    (c1, 'Manti', 32000, '5 dona, qo''y go''shti va piyoz'),
+    (c1, 'Shashlik', 22000, '1 six, mol go''shti'),
+    (c2, 'Burger MILLION', 42000, 'Ikki qavat kotlet, pishloq, maxsus sous'),
+    (c2, 'Lavash', 30000, 'Tovuq go''shti, fri, sous'),
+    (c3, 'Achchiq-chuchuk', 15000, 'Pomidor, bodring, piyoz'),
+    (c3, 'Sezar', 35000, 'Tovuq, parmezan, kruton'),
+    (c4, 'Choy (choynak)', 8000, 'Ko''k yoki qora'),
+    (c4, 'Limonad', 18000, '1 litr, uy usulida'),
+    (c5, 'Napoleon', 20000, 'Qatlamli tort, 1 bo''lak');
+end $$;
+
+-- Ofitsiant: PIN 1111 (admin panelda o'zgartiring)
+insert into public.waiters (name, pin_hash)
+select 'Ofitsiant 1', extensions.crypt('1111', extensions.gen_salt('bf'))
+where not exists (select 1 from public.waiters);
+
+select 'MILLION bazasi tayyor ✅' as natija;
+
+
+-- =====================================================================
+--  MILLION — yangilash №1: bitta stol = bitta hisob, qo'shimcha va otkaz
+--  Supabase → SQL Editor → New query → shu faylni to'liq qo'ying → RUN
+--  Mavjud menyu, rasmlar, ofitsiantlar va buyurtmalar O'CHMAYDI.
+--  Qayta ishga tushirsa ham xavfsiz.
+-- =====================================================================
+
+alter table public.orders add column if not exists updated_at timestamptz not null default now();
+
+-- 1) Bir stoldagi bir nechta ochiq buyurtmani bittaga birlashtirish
+do $$
+declare
+  t int; main public.orders; o public.orders; merged jsonb; it jsonb; found_idx int;
+begin
+  for t in
+    select table_no from public.orders
+    where type = 'dine-in' and status in ('new', 'cooking', 'ready')
+    group by table_no having count(*) > 1
+  loop
+    select * into main from public.orders
+      where type = 'dine-in' and status in ('new', 'cooking', 'ready') and table_no = t
+      order by created_at limit 1;
+    merged := main.items;
+    for o in
+      select * from public.orders
+      where type = 'dine-in' and status in ('new', 'cooking', 'ready') and table_no = t and id <> main.id
+      order by created_at
+    loop
+      for it in select * from jsonb_array_elements(o.items) loop
+        select (idx - 1)::int into found_idx from jsonb_array_elements(merged) with ordinality e(v, idx)
+          where v->>'id' = it->>'id' limit 1;
+        if found_idx is null then
+          merged := merged || it;
+        else
+          merged := jsonb_set(merged, array[found_idx::text, 'qty'],
+            to_jsonb((merged->found_idx->>'qty')::int + (it->>'qty')::int));
+        end if;
+      end loop;
+      update public.orders
+        set status = 'cancelled', note = trim(note || ' [#' || main.number || ' ga qo''shildi]'), updated_at = now()
+        where id = o.id;
+    end loop;
+    update public.orders set items = merged,
+      subtotal = (select coalesce(sum((v->>'price')::int * (v->>'qty')::int), 0) from jsonb_array_elements(merged) v),
+      total = (select coalesce(sum((v->>'price')::int * (v->>'qty')::int), 0) from jsonb_array_elements(merged) v),
+      updated_at = now()
+      where id = main.id;
+  end loop;
+end $$;
+
+-- Bundan keyin bir stolda faqat bitta ochiq hisob bo'ladi
+create unique index if not exists one_open_order_per_table on public.orders (table_no)
+  where type = 'dine-in' and status in ('new', 'cooking', 'ready');
+
+-- 2) Telegram matni: faqat o'zgargan mahsulotlar uchun
+create or replace function public._change_text(o public.orders, p_title text, p_items jsonb, p_waiter text) returns text
+language plpgsql stable as $$
+declare t text; it jsonb;
+begin
+  t := p_title || E'\n' || '🍽 <b>STOL №' || o.table_no || '</b>  ·  Buyurtma #' || o.number || E'\n'
+    || '👤 Ofitsiant: ' || _esc(p_waiter) || E'\n'
+    || '🕒 ' || to_char(now() at time zone 'Asia/Tashkent', 'HH24:MI') || E'\n\n';
+  for it in select * from jsonb_array_elements(p_items) loop
+    t := t || '• <b>' || _esc(it->>'name') || '</b> × <b>' || (it->>'qty') || E'</b>\n';
+  end loop;
+  return t;
+end $$;
+
+create or replace function public._recalc(p_items jsonb) returns int language sql immutable as $$
+  select coalesce(sum((v->>'price')::int * (v->>'qty')::int), 0)::int from jsonb_array_elements(p_items) v;
+$$;
+
+-- 3) Ofitsiant buyurtmasi: stolda ochiq hisob bo'lsa, unga qo'shiladi
+create or replace function public.waiter_place_order(p_pin text, p_table int, p_note text, p_items jsonb)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  w public.waiters; b record; n int; o public.orders; merged jsonb; it jsonb; idx int; txt text;
+begin
+  w := public._waiter_by_pin(p_pin);
+  select tables into n from public.settings where id = 1;
+  if p_table is null or p_table < 1 or p_table > n then raise exception 'Stolni tanlang'; end if;
+  select * into b from public._build_items(p_items);
+
+  select * into o from public.orders
+    where type = 'dine-in' and table_no = p_table and status in ('new', 'cooking', 'ready')
+    for update;
+
+  if not found then
+    insert into public.orders (type, table_no, waiter_id, waiter_name, note, items, subtotal, total)
+    values ('dine-in', p_table, w.id, w.name, left(coalesce(p_note, ''), 300), b.items, b.subtotal, b.subtotal)
+    returning * into o;
+    return jsonb_build_object('id', o.id, 'number', o.number, 'total', o.total, 'added', false,
+      'telegram', public._tg_status((select telegram_request_id from public.orders where id = o.id)));
+  end if;
+
+  -- Mavjud hisobga qo'shish
+  merged := o.items;
+  for it in select * from jsonb_array_elements(b.items) loop
+    select (i - 1)::int into idx from jsonb_array_elements(merged) with ordinality e(v, i) where v->>'id' = it->>'id' limit 1;
+    if idx is null then merged := merged || it;
+    else merged := jsonb_set(merged, array[idx::text, 'qty'], to_jsonb((merged->idx->>'qty')::int + (it->>'qty')::int));
+    end if;
+    idx := null;
+  end loop;
+
+  txt := public._change_text(o, '➕ <b>QO''SHIMCHA BUYURTMA</b>', b.items, w.name);
+  if coalesce(trim(p_note), '') <> '' then txt := txt || E'\n📝 Izoh: ' || _esc(left(p_note, 300)); end if;
+
+  update public.orders set
+    items = merged, subtotal = public._recalc(merged), total = public._recalc(merged),
+    note = case when coalesce(trim(p_note), '') = '' then note else trim(note || ' | ' || left(p_note, 300)) end,
+    status = case when status = 'ready' then 'cooking' else status end,
+    telegram_request_id = public._send_telegram(txt),
+    updated_at = now()
+  where id = o.id returning * into o;
+
+  return jsonb_build_object('id', o.id, 'number', o.number, 'total', o.total, 'added', true,
+    'telegram', public._tg_status(o.telegram_request_id));
+end $$;
+
+-- 4) Stolning ochiq hisobi
+create or replace function public.waiter_table_order(p_pin text, p_table int) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare w public.waiters;
+begin
+  w := public._waiter_by_pin(p_pin);
+  return (select to_jsonb(o) || jsonb_build_object('telegram', public._tg_status(o.telegram_request_id))
+    from public.orders o
+    where o.type = 'dine-in' and o.table_no = p_table and o.status in ('new', 'cooking', 'ready'));
+end $$;
+
+-- 5) Band stollar ro'yxati (barcha ofitsiantlar uchun)
+create or replace function public.waiter_open_tables(p_pin text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare w public.waiters;
+begin
+  w := public._waiter_by_pin(p_pin);
+  return coalesce((select jsonb_agg(jsonb_build_object('table_no', table_no, 'total', total, 'waiter_name', waiter_name))
+    from public.orders where type = 'dine-in' and status in ('new', 'cooking', 'ready')), '[]'::jsonb);
+end $$;
+
+-- 6) Otkaz: mahsulotni (yoki bir qismini) bekor qilish
+create or replace function public.waiter_cancel_item(p_pin text, p_order uuid, p_product uuid, p_qty int)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  w public.waiters; o public.orders; idx int; cur int; q int; merged jsonb; item jsonb;
+begin
+  w := public._waiter_by_pin(p_pin);
+  select * into o from public.orders
+    where id = p_order and type = 'dine-in' and status in ('new', 'cooking', 'ready') for update;
+  if not found then raise exception 'Ochiq hisob topilmadi'; end if;
+  select (i - 1)::int into idx from jsonb_array_elements(o.items) with ordinality e(v, i) where v->>'id' = p_product::text limit 1;
+  if idx is null then raise exception 'Bu mahsulot hisobda yo''q'; end if;
+  item := o.items->idx;
+  cur := (item->>'qty')::int;
+  q := least(greatest(coalesce(p_qty, 1), 1), cur);
+
+  if q = cur then merged := o.items - idx;
+  else merged := jsonb_set(o.items, array[idx::text, 'qty'], to_jsonb(cur - q));
+  end if;
+
+  update public.orders set
+    items = merged, subtotal = public._recalc(merged), total = public._recalc(merged),
+    status = case when jsonb_array_length(merged) = 0 then 'cancelled' else status end,
+    telegram_request_id = public._send_telegram(public._change_text(o, '❌ <b>OTKAZ (BEKOR QILINDI)</b>',
+      jsonb_build_array(item || jsonb_build_object('qty', q)), w.name)),
+    updated_at = now()
+  where id = o.id returning * into o;
+
+  return to_jsonb(o) || jsonb_build_object('telegram', public._tg_status(o.telegram_request_id));
+end $$;
+
+-- 7) Hisobni yopish (mijoz to'ladi)
+create or replace function public.waiter_close_order(p_pin text, p_order uuid) returns boolean
+language plpgsql security definer set search_path = public as $$
+declare w public.waiters;
+begin
+  w := public._waiter_by_pin(p_pin);
+  update public.orders set status = 'done', updated_at = now()
+    where id = p_order and type = 'dine-in' and status in ('new', 'cooking', 'ready');
+  return found;
+end $$;
+
+-- Admin holatni o'zgartirganda vaqtni yangilash
+create or replace function public._touch() returns trigger language plpgsql as $$
+begin new.updated_at := now(); return new; end $$;
+drop trigger if exists orders_touch on public.orders;
+create trigger orders_touch before update on public.orders for each row execute function public._touch();
+
+revoke execute on function public._change_text(public.orders, text, jsonb, text), public._recalc(jsonb), public._touch() from public, anon, authenticated;
+grant execute on function public.waiter_table_order(text, int) to anon, authenticated;
+grant execute on function public.waiter_open_tables(text) to anon, authenticated;
+grant execute on function public.waiter_cancel_item(text, uuid, uuid, int) to anon, authenticated;
+grant execute on function public.waiter_close_order(text, uuid) to anon, authenticated;
+grant execute on function public.waiter_place_order(text, int, text, jsonb) to anon, authenticated;
+
+select 'MILLION yangilandi ✅ (ma''lumotlar saqlandi)' as natija;

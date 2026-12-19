@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f0d0b">
+<title>MILLION — Onlayn buyurtma</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Playfair+Display:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<style>
+  .hero { padding: 30px 18px 8px; position: relative; overflow: hidden; }
+  .hero h1 { font-family: var(--display); font-size: clamp(30px, 7vw, 48px); line-height: 1.05; margin: 0 0 10px; }
+  .hero h1 em { font-style: normal; background: linear-gradient(135deg, #fff3d1, var(--gold)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .hero p { color: var(--muted); margin: 0; max-width: 460px; }
+  .hero .meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .hero .meta span { font-size: 13px; padding: 7px 12px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); color: var(--muted); }
+  .ring { position: absolute; right: -60px; top: -40px; width: 220px; height: 220px; border-radius: 50%; border: 1px solid rgba(224,179,84,.25); }
+  .ring::after { content: ''; position: absolute; inset: 26px; border-radius: 50%; border: 1px dashed rgba(224,179,84,.2); animation: spin 40s linear infinite; }
+  .search { margin: 14px 18px 0; position: relative; }
+  .search input { padding-left: 42px; border-radius: 14px; }
+  .search::before { content: '⌕'; position: absolute; left: 15px; top: 50%; transform: translateY(-52%); color: var(--muted); font-size: 20px; }
+  .success { text-align: center; padding: 20px 0 6px; }
+  .success .big { width: 90px; height: 90px; margin: 0 auto 16px; border-radius: 50%; display: grid; place-items: center; font-size: 44px;
+    background: linear-gradient(135deg, var(--gold2), var(--gold)); color: #1a1408; animation: pop .5s both; }
+  .phone-link { color: var(--muted); text-decoration: none; font-size: 13px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="logo">MILLION<small>RESTAURANT</small></div>
+  <a class="phone-link" id="phoneLink" href="#">📞</a>
+</header>
+
+<section class="hero">
+  <div class="ring"></div>
+  <h1>Sevimli taomlaringiz <em>eshigingizgacha</em></h1>
+  <p>Menyudan tanlang, savatga qo'shing va buyurtma bering. Oshpazlarimiz darhol tayyorlashni boshlaydi.</p>
+  <div class="meta"><span>🛵 Tez yetkazish</span><span id="feeTag">🚚 Yetkazish</span><span id="addrTag">📍</span></div>
+</section>
+
+<div class="search"><input id="search" placeholder="Taom qidirish..." autocomplete="off"></div>
+<nav class="chips" id="chips"></nav>
+<main class="grid" id="grid"></main>
+
+<button class="cartbar" id="cartbar">
+  <span><span class="count" id="cartCount">0</span>Savatni ko'rish</span>
+  <span id="cartTotal">0</span>
+</button>
+
+<div class="overlay" id="overlay"></div>
+<div class="sheet" id="sheet">
+  <div class="grip"></div>
+  <div id="sheetBody"></div>
+</div>
+
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script>
+let MENU = { categories: [], products: [], settings: {} };
+let activeCat = 'all';
+let cart = JSON.parse(localStorage.getItem('million_cart') || '{}');
+const saveCart = () => localStorage.setItem('million_cart', JSON.stringify(cart));
+
+async function load() {
+  MENU = await loadMenu();
+  const s = MENU.settings;
+  document.title = s.restaurant_name + ' — Onlayn buyurtma';
+  $('#phoneLink').textContent = '📞 ' + s.phone;
+  $('#phoneLink').href = 'tel:' + s.phone.replace(/\s/g, '');
+  $('#feeTag').textContent = '🚚 Yetkazish: ' + (s.delivery_fee ? money(s.delivery_fee) : 'bepul');
+  $('#addrTag').textContent = '📍 ' + s.address;
+  // Savatdagi mavjud bo'lmagan mahsulotlarni olib tashlash
+  for (const k in cart) if (!MENU.products.some(p => p.id === k)) delete cart[k];
+  saveCart();
+  renderChips(); renderGrid(); renderCartBar();
+}
+
+function renderChips() {
+  const used = MENU.categories.filter(c => MENU.products.some(p => p.category_id === c.id));
+  $('#chips').innerHTML = [`<button class="chip ${activeCat === 'all' ? 'active' : ''}" data-c="all">✨ Barchasi</button>`]
+    .concat(used.map(c => `<button class="chip ${activeCat === c.id ? 'active' : ''}" data-c="${c.id}">${escapeHtml(c.emoji)} ${escapeHtml(c.name)}</button>`)).join('');
+}
+$('#chips').addEventListener('click', e => {
+  const b = e.target.closest('.chip'); if (!b) return;
+  activeCat = b.dataset.c; renderChips(); renderGrid();
+});
+$('#search').addEventListener('input', renderGrid);
+
+function qtyControl(p) {
+  const q = cart[p.id] || 0;
+  return q
+    ? `<div class="qty"><button data-a="minus" data-id="${p.id}">−</button><span>${q}</span><button class="plus" data-a="plus" data-id="${p.id}">+</button></div>`
+    : `<button class="add" data-a="plus" data-id="${p.id}" aria-label="Qo'shish">+</button>`;
+}
+
+function renderGrid() {
+  const q = $('#search').value.trim().toLowerCase();
+  const list = MENU.products.filter(p => (activeCat === 'all' || p.category_id === activeCat) && (!q || p.name.toLowerCase().includes(q)));
+  $('#grid').innerHTML = list.length ? list.map((p, i) => `
+    <article class="pcard" style="animation-delay:${Math.min(i, 12) * 30}ms">
+      <div class="pimg">${productImage(p, MENU.categories)}</div>
+      <div class="pbody">
+        <div class="pname">${escapeHtml(p.name)}</div>
+        <div class="pdesc">${escapeHtml(p.description)}</div>
+        <div class="prow"><span class="price">${money(p.price)}</span><span data-ctl="${p.id}">${qtyControl(p)}</span></div>
+      </div>
+    </article>`).join('') : `<div class="empty" style="grid-column:1/-1">Hech narsa topilmadi</div>`;
+}
+
+function change(id, d) {
+  cart[id] = Math.max(0, Math.min(99, (cart[id] || 0) + d));
+  if (!cart[id]) delete cart[id];
+  saveCart();
+  const p = MENU.products.find(x => x.id === id);
+  const ctl = $(`[data-ctl="${id}"]`); if (ctl && p) ctl.innerHTML = qtyControl(p);
+  renderCartBar();
+  if ($('#sheet').classList.contains('show') && $('#cartView')) renderCart();
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-a]'); if (!b) return;
+  change(b.dataset.id, b.dataset.a === 'plus' ? 1 : -1);
+});
+
+const cartItems = () => Object.entries(cart).map(([id, qty]) => ({ p: MENU.products.find(x => x.id === id), qty })).filter(x => x.p);
+const subtotal = () => cartItems().reduce((s, x) => s + x.p.price * x.qty, 0);
+
+function renderCartBar() {
+  const n = cartItems().reduce((s, x) => s + x.qty, 0);
+  $('#cartCount').textContent = n;
+  $('#cartTotal').textContent = money(subtotal());
+  $('#cartbar').classList.toggle('show', n > 0 && !$('#sheet').classList.contains('show'));
+}
+
+function openSheet() { $('#overlay').classList.add('show'); $('#sheet').classList.add('show'); renderCartBar(); }
+function closeSheet() { $('#overlay').classList.remove('show'); $('#sheet').classList.remove('show'); renderCartBar(); }
+$('#overlay').addEventListener('click', closeSheet);
+$('#cartbar').addEventListener('click', () => { renderCart(); openSheet(); });
+
+function renderCart() {
+  const items = cartItems();
+  if (!items.length) { closeSheet(); return; }
+  const fee = MENU.settings.delivery_fee || 0;
+  const saved = JSON.parse(localStorage.getItem('million_customer') || '{}');
+  $('#sheetBody').innerHTML = `
+    <div id="cartView">
+      <h2>Savat</h2>
+      ${items.map(({ p, qty }) => `
+        <div class="cline">
+          <div class="thumb">${productImage(p, MENU.categories)}</div>
+          <div class="info"><div>${escapeHtml(p.name)}</div><div>${money(p.price)}</div></div>
+          <div class="qty"><button data-a="minus" data-id="${p.id}">−</button><span>${qty}</span><button class="plus" data-a="plus" data-id="${p.id}">+</button></div>
+        </div>`).join('')}
+      <div style="margin-top:12px">
+        <div class="sumrow"><span>Taomlar</span><span>${money(subtotal())}</span></div>
+        <div class="sumrow"><span>Yetkazib berish</span><span>${fee ? money(fee) : 'Bepul'}</span></div>
+        <div class="sumrow total"><span>Jami</span><span>${money(subtotal() + fee)}</span></div>
+      </div>
+      <form id="checkout">
+        <label>Ismingiz</label><input name="name" required maxlength="60" value="${escapeHtml(saved.name || '')}" placeholder="Masalan: Aziz">
+        <label>Telefon raqam</label><input name="phone" required type="tel" maxlength="30" value="${escapeHtml(saved.phone || '')}" placeholder="+998 90 123 45 67">
+        <label>Manzil</label><textarea name="address" required rows="2" maxlength="200" placeholder="Ko'cha, uy, xonadon, mo'ljal">${escapeHtml(saved.address || '')}</textarea>
+        <label>Izoh (ixtiyoriy)</label><input name="note" maxlength="300" placeholder="Masalan: piyozsiz">
+        <button class="btn btn-gold btn-block" style="margin-top:18px" id="orderBtn">Buyurtma berish · ${money(subtotal() + fee)}</button>
+      </form>
+    </div>`;
+  $('#checkout').addEventListener('submit', submitOrder);
+}
+
+async function submitOrder(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const customer = { name: f.get('name'), phone: f.get('phone'), address: f.get('address') };
+  localStorage.setItem('million_customer', JSON.stringify(customer));
+  $('#orderBtn').disabled = true;
+  try {
+    const r = await db.rpc('place_delivery_order', {
+      p_name: customer.name, p_phone: customer.phone, p_address: customer.address, p_note: f.get('note') || '',
+      p_items: cartItems().map(x => ({ id: x.p.id, qty: x.qty })),
+    });
+    cart = {}; saveCart(); renderGrid(); renderCartBar();
+    $('#sheetBody').innerHTML = `
+      <div class="success">
+        <div class="big">✓</div>
+        <h2>Buyurtma qabul qilindi!</h2>
+        <p style="color:var(--muted)">Buyurtma raqami: <b style="color:var(--gold2)">#${r.number}</b><br>Jami: ${money(r.total)}<br>Tez orada operatorimiz siz bilan bog'lanadi.</p>
+        <button class="btn btn-ghost btn-block" id="doneBtn" style="margin-top:12px">Menyuga qaytish</button>
+      </div>`;
+    $('#doneBtn').addEventListener('click', closeSheet);
+  } catch (err) {
+    toast(err.message, 'err');
+    $('#orderBtn').disabled = false;
+    if (err.message.includes('Mahsulot')) load();
+  }
+}
+
+load().catch(() => toast("Menyuni yuklab bo'lmadi", 'err'));
+// Android "orqaga" tugmasi: avval oynani yopadi / stollarga qaytadi
+window.millionBack = () => {
+  if ($('#sheet').classList.contains('show')) { closeSheet(); return true; }
+  if (typeof table !== 'undefined' && table) { $('#backTables').click(); return true; }
+  return false;
+};
+</script>
+</body>
+</html>
