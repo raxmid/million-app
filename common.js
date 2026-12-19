@@ -129,3 +129,61 @@ async function deleteImage(url) {
 
 // "Rejimni almashtirish" — boshlang'ich sahifaga qaytish
 function goHome() { localStorage.removeItem('million_mode'); location.href = 'start.html'; }
+
+// ---- Chek ----
+const RECEIPT_CSS = `
+.receipt { background: #fff; color: #111; font-family: 'Courier New', ui-monospace, monospace; font-size: 13px; line-height: 1.45;
+  max-width: 330px; margin: 0 auto; padding: 18px 16px 22px; border-radius: 6px; box-shadow: 0 8px 30px rgba(0,0,0,.4); }
+.receipt .c { text-align: center; }
+.receipt .brand { font-family: 'Playfair Display', Georgia, serif; font-size: 26px; font-weight: 800; letter-spacing: .2em; }
+.receipt .muted { color: #555; font-size: 12px; }
+.receipt hr { border: 0; border-top: 1px dashed #999; margin: 10px 0; }
+.receipt .row { display: flex; justify-content: space-between; gap: 8px; }
+.receipt .item { margin-bottom: 4px; }
+.receipt .item .q { color: #444; padding-left: 10px; }
+.receipt .total { font-size: 17px; font-weight: 700; }
+#printArea { display: none; }
+@media print {
+  html, body { background: #fff !important; }
+  body > *:not(#printArea) { display: none !important; }
+  #printArea { display: block !important; }
+  #printArea .receipt { width: 72mm; max-width: none; box-shadow: none; padding: 0; margin: 0; border-radius: 0; }
+  @page { margin: 4mm; }
+}`;
+(() => { const st = document.createElement('style'); st.textContent = RECEIPT_CSS; document.head.appendChild(st); })();
+
+function receiptHtml(o, s) {
+  const d = new Date();
+  const dt = d.toLocaleDateString('ru-RU') + ' ' + d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  return `
+  <div class="receipt">
+    <div class="c brand">${escapeHtml(s.restaurant_name || 'MILLION')}</div>
+    <div class="c muted">${escapeHtml(s.address || '')}<br>${escapeHtml(s.phone || '')}</div>
+    <hr>
+    <div class="row"><span>Stol №${o.table_no}</span><span>Chek #${o.number}</span></div>
+    <div class="row"><span>Ofitsiant:</span><span>${escapeHtml(o.waiter_name || '')}</span></div>
+    <div class="row"><span>Sana:</span><span>${dt}</span></div>
+    <hr>
+    ${o.items.map(i => `
+      <div class="item">${escapeHtml(i.name)}
+        <div class="row q"><span>${i.qty} × ${money(i.price)}</span><span>${money(i.price * i.qty)}</span></div>
+      </div>`).join('')}
+    <hr>
+    <div class="row"><span>Taomlar:</span><span>${money(o.subtotal)}</span></div>
+    <div class="row"><span>Xizmat haqi ${o.service_percent || 0}%:</span><span>${money(o.service_fee || 0)}</span></div>
+    <hr>
+    <div class="row total"><span>JAMI:</span><span>${money(o.total)}</span></div>
+    <hr>
+    <div class="c muted">Tashrifingiz uchun rahmat!<br>Yana kutib qolamiz ✦</div>
+  </div>`;
+}
+
+function printReceipt() {
+  const src = document.querySelector('#sheet .receipt') || document.querySelector('.receipt');
+  let area = document.getElementById('printArea');
+  if (!area) { area = document.createElement('div'); area.id = 'printArea'; document.body.appendChild(area); }
+  area.innerHTML = src ? src.outerHTML : '';
+  // Android ilovada chop etish ko'prigi bo'lsa — o'shani, aks holda brauzer chop etishini ishlatamiz
+  if (window.MillionAndroid && window.MillionAndroid.print) window.MillionAndroid.print();
+  else window.print();
+}

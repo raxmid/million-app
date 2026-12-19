@@ -6,6 +6,9 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.print.PrintAttributes;
+import android.print.PrintManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -93,6 +96,22 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
+
+        // Chekni chop etish: sahifadagi window.MillionAndroid.print()
+        web.addJavascriptInterface(new Object() {
+            @JavascriptInterface
+            public void print() {
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        PrintManager pm = (PrintManager) getSystemService(PRINT_SERVICE);
+                        if (pm == null) return;
+                        PrintAttributes attrs = new PrintAttributes.Builder()
+                            .setMediaSize(PrintAttributes.MediaSize.ISO_A6).build();
+                        pm.print("MILLION chek", web.createPrintDocumentAdapter("MILLION-chek"), attrs);
+                    }
+                });
+            }
+        }, "MillionAndroid");
 
         setContentView(web);
         if (state != null) web.restoreState(state);

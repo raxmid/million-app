@@ -88,7 +88,7 @@
 <script>
 const TK = 'million_waiter';  // PIN saqlanadi
 let MENU = { categories: [], products: [], settings: {} };
-let table = null, activeCat = 'all', cart = {}, myOrders = [], openTables = [], bill = null;
+let table = null, activeCat = 'all', cart = {}, myOrders = [], openTables = [], bill = null, sales = null;
 const PIN = () => localStorage.getItem(TK);
 
 // ---- PIN kirish ----
@@ -144,6 +144,7 @@ async function loadMine() {
       db.rpc('waiter_orders', { p_pin: PIN() }),
       db.rpc('waiter_open_tables', { p_pin: PIN() }),
     ]);
+    sales = await db.rpc('waiter_sales', { p_pin: PIN() }).catch(() => null);
   } catch (e) { pinError(e); }
 }
 
@@ -184,8 +185,10 @@ function renderBill() {
       ${bill.items.map(i => `
         <div class="it"><span><b>${escapeHtml(i.name)}</b> × ${i.qty}<br><small>${money(i.price * i.qty)}</small></span>
         <button class="btn btn-red btn-sm" data-otkaz="${i.id}">− Otkaz</button></div>`).join('')}
+      <div class="sumrow" style="padding-top:10px"><span>Taomlar</span><span>${money(bill.subtotal)}</span></div>
+      <div class="sumrow"><span>Xizmat haqi ${bill.service_percent || 0}%</span><span>${money(bill.service_fee || 0)}</span></div>
       <div class="foot"><b class="price" style="font-size:17px">Jami: ${money(bill.total)}</b>
-        <button class="btn btn-ghost btn-sm" id="closeBill">💳 Hisobni yopish</button></div>
+        <button class="btn btn-gold btn-sm" id="closeBill">🧾 Chek / Hisob</button></div>
       <div style="color:var(--muted);font-size:12px;margin-top:8px">Yangi taom qo'shsangiz, shu hisobga qo'shiladi va oshxonaga faqat yangilari boradi.</div>
     </div>`;
 }
@@ -201,17 +204,36 @@ $('#bill').addEventListener('click', async e => {
       bill = r.status === 'cancelled' ? null : r; renderBill(); loadMine();
     } catch (err) { ot.disabled = false; if (!pinError(err)) toast(err.message, 'err'); }
   }
-  if (cl) {
-    if (!confirm(`Stol №${table} hisobi yopilsinmi? (Mijoz to'lov qildi)`)) return;
+  if (cl) showReceipt(bill, true);
+});
+
+// ---- Chek oynasi ----
+function showReceipt(o, canClose) {
+  $('#sheetBody').innerHTML = `
+    <div style="padding:6px 0 14px">${receiptHtml(o, MENU.settings)}</div>
+    <div class="row" style="display:flex;gap:8px">
+      <button class="btn btn-ghost" style="flex:1" id="rcPrint">🖨 Chop etish</button>
+      <button class="btn btn-ghost" style="flex:1" id="rcTg">📨 Telegramga</button>
+    </div>
+    ${canClose ? `<button class="btn btn-gold btn-block" style="margin-top:10px;padding:16px" id="rcClose">✓ To'landi — hisobni yopish</button>` : ''}`;
+  openSheet();
+  $('#rcPrint').addEventListener('click', printReceipt);
+  $('#rcTg').addEventListener('click', async () => {
+    try { const r = await db.rpc('waiter_send_receipt', { p_pin: PIN(), p_order: o.id }); r ? toast('📨 Chek Telegramga yuborildi') : toast('Telegram bot sozlanmagan', 'err'); }
+    catch (err) { if (!pinError(err)) toast(err.message, 'err'); }
+  });
+  $('#rcClose')?.addEventListener('click', async () => {
+    if (!confirm(`Stol №${o.table_no} hisobi yopilsinmi? (Mijoz to'lov qildi)`)) return;
     try {
-      await db.rpc('waiter_close_order', { p_pin: PIN(), p_order: bill.id });
-      toast(`✓ Stol №${table} hisobi yopildi. Stol bo'sh`);
+      await db.rpc('waiter_close_order', { p_pin: PIN(), p_order: o.id });
+      toast(`✓ Stol №${o.table_no} hisobi yopildi. Stol bo'sh`);
+      closeSheet();
       table = null; cart = {}; bill = null;
       $('#stepMenu').classList.add('hidden'); $('#stepTables').classList.remove('hidden');
-      await loadMine(); renderTables(); renderCartBar();
+      await loadMine(); renderTables(); renderCartBar(); renderMine();
     } catch (err) { if (!pinError(err)) toast(err.message, 'err'); }
-  }
-});
+  });
+}
 $('#backTables').addEventListener('click', () => {
   if (Object.keys(cart).length && !confirm("Tanlangan mahsulotlar o'chib ketadi. Davom etasizmi?")) return;
   table = null; cart = {};
@@ -283,6 +305,7 @@ function renderCart() {
         <div class="qty"><button data-a="minus" data-id="${p.id}">−</button><span>${qty}</span><button class="plus" data-a="plus" data-id="${p.id}">+</button></div>
       </div>`).join('')}
     <div class="sumrow total"><span>Jami</span><span>${money(total())}</span></div>
+    <div style="color:var(--muted);font-size:12px">+ ${MENU.settings.service_percent ?? 10}% xizmat haqi hisobga qo'shiladi</div>
     <label>Oshxonaga izoh (ixtiyoriy)</label><input id="note" maxlength="300" placeholder="Masalan: achchiq bo'lmasin" value="${escapeHtml(note)}">
     <button class="btn btn-gold btn-block" style="margin-top:18px;padding:16px" id="confirmBtn">✓ Tasdiqlash va oshxonaga yuborish</button>`;
   $('#confirmBtn').addEventListener('click', confirmOrder);
@@ -307,19 +330,34 @@ async function confirmOrder() {
 }
 
 function renderMine() {
-  $('#myOrders').innerHTML = myOrders.length ? myOrders.map(o => `
+  const sum = sales ? `
+    <div class="ocard" style="border-color:var(--gold)">
+      <div class="h"><b>Bugungi savdom</b><span class="badge st-ready">${new Date().toLocaleDateString('ru-RU')}</span></div>
+      <div class="sumrow"><span>Yopilgan hisoblar</span><span>${sales.closed_count} ta</span></div>
+      <div class="sumrow"><span>Shundan xizmat haqi</span><span>${money(sales.service_total)}</span></div>
+      <div class="sumrow"><span>Ochiq stollar</span><span>${sales.open_count} ta · ${money(sales.open_total)}</span></div>
+      <div class="sumrow total"><span>Savdo (yopilgan)</span><span style="color:var(--gold2)">${money(sales.closed_total)}</span></div>
+    </div>` : '';
+  $('#myOrders').innerHTML = sum + (myOrders.length ? myOrders.map(o => `
     <div class="ocard">
       <div class="h"><b>Stol №${o.table_no}</b><span class="badge st-${o.status}">${STATUS_LABEL[o.status]}</span></div>
       <div style="color:var(--muted);font-size:13px;margin-bottom:6px">#${o.number} · ${timeOf(o.created_at)}</div>
       <ul>${o.items.map(i => `<li><b>${escapeHtml(i.name)}</b> × ${i.qty}</li>`).join('')}</ul>
       ${o.note ? `<div style="margin-top:6px;font-size:13px">📝 ${escapeHtml(o.note)}</div>` : ''}
       <div style="display:flex;justify-content:space-between;margin-top:10px"><span class="tg" style="color:${tgLabel(o.telegram).ok ? 'var(--green)' : 'var(--red)'}">${escapeHtml(tgLabel(o.telegram).text)}</span><b class="price">${money(o.total)}</b></div>
-    </div>`).join('') : `<div class="empty">Bugun hali buyurtma yo'q</div>`;
+      ${o.status !== 'cancelled' ? `<button class="btn btn-ghost btn-sm" style="margin-top:10px" data-receipt="${o.id}">🧾 Chek</button>` : ''}
+    </div>`).join('') : `<div class="empty">Bugun hali buyurtma yo'q</div>`);
 }
 
 setInterval(async () => { if (localStorage.getItem(TK) && !$('#appView').classList.contains('hidden')) { await loadMine(); if (!table) renderTables(); if (!$('#tabMine').classList.contains('hidden')) renderMine(); } }, 20000);
 drawDots();
 start().catch(() => {});
+$('#myOrders').addEventListener('click', e => {
+  const b = e.target.closest('[data-receipt]'); if (!b) return;
+  const o = myOrders.find(x => x.id === b.dataset.receipt);
+  if (o) showReceipt(o, ['new', 'cooking', 'ready'].includes(o.status));
+});
+
 // Android "orqaga" tugmasi: avval oynani yopadi / stollarga qaytadi
 window.millionBack = () => {
   if ($('#sheet').classList.contains('show')) { closeSheet(); return true; }

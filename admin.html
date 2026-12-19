@@ -96,6 +96,7 @@
         <select id="fType"><option value="">Barcha turlar</option><option value="dine-in">🍽 Restoranda</option><option value="delivery">🛵 Yetkazish</option></select>
         <input type="date" id="fDate">
       </div>
+      <div class="panel" id="waiterSales" style="max-width:none"></div>
       <div class="orders" id="orders"></div>
     </section>
 
@@ -149,7 +150,8 @@
           <label>Nomi</label><input name="restaurantName">
           <div class="row"><div><label>Telefon</label><input name="phone"></div><div><label>Stollar soni</label><input name="tables" type="number" min="1" max="200"></div></div>
           <label>Manzil</label><input name="address">
-          <label>Yetkazib berish narxi (so'm)</label><input name="deliveryFee" type="number" min="0" step="1000">
+          <div class="row"><div><label>Yetkazib berish narxi (so'm)</label><input name="deliveryFee" type="number" min="0" step="1000"></div>
+          <div><label>Xizmat haqi (stol, %)</label><input name="servicePercent" type="number" min="0" max="50"></div></div>
         </div>
         <div class="panel">
           <h3>🔒 Admin paroli</h3>
@@ -248,6 +250,7 @@ async function loadOrders(initial) {
     const newN = all.filter(o => o.status === 'new').length;
     $('#newCount').textContent = newN; $('#newCount').classList.toggle('hidden', !newN);
     renderOrders();
+    renderWaiterSales(list);
   } catch (e) { if (e.status === 401) { adminLogout(); location.reload(); } }
 }
 
@@ -266,10 +269,12 @@ function renderOrders() {
       <ul>${o.items.map(i => `<li><b>${escapeHtml(i.name)}</b> × ${i.qty} <span class="sub">· ${money(i.price * i.qty)}</span></li>`).join('')}</ul>
       ${o.note ? `<div class="sub">📝 ${escapeHtml(o.note)}</div>` : ''}
       ${o.delivery_fee ? `<div class="sub">🚚 Yetkazish: ${money(o.delivery_fee)}</div>` : ''}
+      ${o.service_fee ? `<div class="sub">🛎 Xizmat haqi ${o.service_percent}%: ${money(o.service_fee)}</div>` : ''}
       <div class="row" style="justify-content:space-between"><span class="sub" style="flex:1;color:${tg.ok ? 'var(--green)' : 'var(--red)'}">${escapeHtml(tg.text)}</span><b class="price" style="flex:0;white-space:nowrap">${money(o.total)}</b></div>
       <div class="acts">
         ${NEXT[o.status] ? `<button class="btn btn-gold btn-sm" data-st="${NEXT[o.status][0]}">${NEXT[o.status][1]}</button>` : ''}
         ${!tg.ok ? `<button class="btn btn-ghost btn-sm" data-resend>↻ Qayta yuborish</button>` : ''}
+        ${o.type === 'dine-in' && o.status !== 'cancelled' ? `<button class="btn btn-ghost btn-sm" data-receipt>🧾 Chek</button>` : ''}
         ${['new', 'cooking'].includes(o.status) ? `<button class="btn btn-red btn-sm" data-st="cancelled">Bekor qilish</button>` : ''}
       </div>
     </div>`; }).join('') : `<div class="empty" style="grid-column:1/-1">Buyurtmalar yo'q</div>`;
@@ -277,6 +282,13 @@ function renderOrders() {
 }
 $('#orders').addEventListener('click', async e => {
   const card = e.target.closest('.ocard'); if (!card) return;
+  if (e.target.closest('[data-receipt]')) {
+    const o = orders.find(x => x.id === card.dataset.id);
+    $('#sheetBody').innerHTML = `<div style="padding:6px 0 14px">${receiptHtml(o, D.settings)}</div>
+      <button class="btn btn-gold btn-block" id="rcPrint">🖨 Chop etish</button>`;
+    openSheet(); $('#rcPrint').addEventListener('click', printReceipt);
+    return;
+  }
   const st = e.target.closest('[data-st]'), rs = e.target.closest('[data-resend]');
   if (!st && !rs) return;
   try {
@@ -285,6 +297,22 @@ $('#orders').addEventListener('click', async e => {
     loadOrders(true);
   } catch (err) { toast(err.message, 'err'); }
 });
+
+function renderWaiterSales(list) {
+  const by = new Map();
+  for (const o of list) {
+    if (o.type !== 'dine-in' || o.status === 'cancelled') continue;
+    const k = o.waiter_name || '—';
+    const r = by.get(k) || { closed: 0, closedSum: 0, service: 0, open: 0, openSum: 0 };
+    if (o.status === 'done') { r.closed++; r.closedSum += o.total; r.service += o.service_fee || 0; }
+    else { r.open++; r.openSum += o.total; }
+    by.set(k, r);
+  }
+  $('#waiterSales').classList.toggle('hidden', !by.size);
+  $('#waiterSales').innerHTML = `<h3 style="margin-bottom:8px">🤵 Ofitsiantlar savdosi</h3>` + [...by.entries()].sort((a, b) => b[1].closedSum - a[1].closedSum).map(([n, r]) => `
+    <div class="list-item"><b>${escapeHtml(n)}</b><span style="color:var(--muted);font-size:13px">${r.closed} ta yopilgan · xizmat haqi ${money(r.service)}${r.open ? ` · ${r.open} ta ochiq (${money(r.openSum)})` : ''}</span>
+    <b class="price">${money(r.closedSum)}</b></div>`).join('');
+}
 
 // --- Mahsulotlar ---
 function renderProducts() {
@@ -418,6 +446,7 @@ function fillSettings() {
   f.address.value = s.address || '';
   f.tables.value = s.tables || 20;
   f.deliveryFee.value = s.delivery_fee ?? 0;
+  f.servicePercent.value = s.service_percent ?? 10;
   f.botToken.value = D.telegram.bot_token || '';
   f.kitchenChatId.value = D.telegram.chat_id || '';
 }
@@ -428,6 +457,7 @@ $('#settingsForm').addEventListener('submit', async e => {
     await db.update('settings', 'id=eq.1', {
       restaurant_name: f.restaurantName.value.trim() || 'MILLION', phone: f.phone.value.trim(), address: f.address.value.trim(),
       tables: Math.max(1, Math.min(200, parseInt(f.tables.value) || 1)), delivery_fee: Math.max(0, parseInt(f.deliveryFee.value) || 0),
+      ...('service_percent' in D.settings ? { service_percent: Math.max(0, Math.min(50, parseInt(f.servicePercent.value) || 0)) } : {}),
     });
     await db.update('telegram_settings', 'id=eq.1', { bot_token: f.botToken.value.trim(), chat_id: f.kitchenChatId.value.trim() });
     if (f.newPassword.value) {
