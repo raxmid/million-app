@@ -185,6 +185,7 @@ function renderBill() {
       ${bill.items.map(i => `
         <div class="it"><span><b>${escapeHtml(i.name)}</b> × ${i.qty}<br><small>${money(i.price * i.qty)}</small></span>
         <button class="btn btn-red btn-sm" data-otkaz="${i.id}">− Otkaz</button></div>`).join('')}
+      ${bill.kitchen_msgs > 0 ? `<button class="btn btn-ghost btn-block" style="margin-top:10px;border-color:var(--green);color:var(--green)" id="pickedUp">✅ Oshxonadan oldim (botdan o'chadi)</button>` : ''}
       <div class="sumrow" style="padding-top:10px"><span>Taomlar</span><span>${money(bill.subtotal)}</span></div>
       <div class="sumrow"><span>Xizmat haqi ${bill.service_percent || 0}%</span><span>${money(bill.service_fee || 0)}</span></div>
       <div class="foot"><b class="price" style="font-size:17px">Jami: ${money(bill.total)}</b>
@@ -205,6 +206,14 @@ $('#bill').addEventListener('click', async e => {
     } catch (err) { ot.disabled = false; if (!pinError(err)) toast(err.message, 'err'); }
   }
   if (cl) showReceipt(bill, true);
+  if (e.target.closest('#pickedUp')) {
+    const btn = e.target.closest('#pickedUp'); btn.disabled = true;
+    try {
+      await db.rpc('waiter_picked_up', { p_pin: PIN(), p_order: bill.id });
+      toast('✅ Oshxona botidagi buyurtma o\'chirildi');
+      loadBill();
+    } catch (err) { btn.disabled = false; if (!pinError(err)) toast(err.message, 'err'); }
+  }
 });
 
 // ---- Chek oynasi ----

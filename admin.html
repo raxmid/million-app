@@ -275,6 +275,7 @@ function renderOrders() {
         ${NEXT[o.status] ? `<button class="btn btn-gold btn-sm" data-st="${NEXT[o.status][0]}">${NEXT[o.status][1]}</button>` : ''}
         ${!tg.ok ? `<button class="btn btn-ghost btn-sm" data-resend>↻ Qayta yuborish</button>` : ''}
         ${o.type === 'dine-in' && o.status !== 'cancelled' ? `<button class="btn btn-ghost btn-sm" data-receipt>🧾 Chek</button>` : ''}
+        ${o.kitchen_msgs > 0 ? `<button class="btn btn-ghost btn-sm" data-pick>${o.type === 'delivery' ? '🛵 Kuryerga berildi' : '✅ Oshxonadan olindi'}</button>` : ''}
         ${['new', 'cooking'].includes(o.status) ? `<button class="btn btn-red btn-sm" data-st="cancelled">Bekor qilish</button>` : ''}
       </div>
     </div>`; }).join('') : `<div class="empty" style="grid-column:1/-1">Buyurtmalar yo'q</div>`;
@@ -287,6 +288,11 @@ $('#orders').addEventListener('click', async e => {
     $('#sheetBody').innerHTML = `<div style="padding:6px 0 14px">${receiptHtml(o, D.settings)}</div>
       <button class="btn btn-gold btn-block" id="rcPrint">🖨 Chop etish</button>`;
     openSheet(); $('#rcPrint').addEventListener('click', printReceipt);
+    return;
+  }
+  if (e.target.closest('[data-pick]')) {
+    try { await db.rpc('admin_picked_up', { p_order: card.dataset.id }, true); toast('✅ Oshxona botidan o\'chirildi'); loadOrders(true); }
+    catch (err) { toast(err.message, 'err'); }
     return;
   }
   const st = e.target.closest('[data-st]'), rs = e.target.closest('[data-resend]');
