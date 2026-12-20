@@ -183,7 +183,7 @@ function renderBill() {
     <div class="bill">
       <div class="h"><b>Stol hisobi · #${bill.number}</b><span class="badge st-${bill.status}">${STATUS_LABEL[bill.status]}</span></div>
       ${bill.items.map(i => `
-        <div class="it"><span><b>${escapeHtml(i.name)}</b> × ${i.qty}<br><small>${money(i.price * i.qty)}</small></span>
+        <div class="it"><span><b>${escapeHtml(i.name)}</b> × ${qtyText(i)}<br><small>${money(lineTotal(i))}</small></span>
         <button class="btn btn-red btn-sm" data-otkaz="${i.id}">− Otkaz</button></div>`).join('')}
       ${bill.kitchen_msgs > 0 ? `<button class="btn btn-ghost btn-block" style="margin-top:10px;border-color:var(--green);color:var(--green)" id="pickedUp">🍽 Stolga yetkazdim</button>` : ''}
       ${bill.pending_delete > 0 ? `<div style="display:flex;align-items:center;gap:10px;margin-top:10px;font-size:13px;color:var(--muted)">
@@ -200,11 +200,11 @@ $('#bill').addEventListener('click', async e => {
   const ot = e.target.closest('[data-otkaz]'), cl = e.target.closest('#closeBill');
   if (ot) {
     const it = bill.items.find(i => i.id === ot.dataset.otkaz);
-    if (!confirm(`"${it.name}" dan 1 tasini otkaz qilasizmi? Oshxonaga xabar boradi.`)) return;
+    if (!confirm(isKg(it) ? `"${it.name}" (${qtyText(it)}) to'liq otkaz qilinsinmi? Oshxonaga xabar boradi.` : `"${it.name}" dan 1 tasini otkaz qilasizmi? Oshxonaga xabar boradi.`)) return;
     ot.disabled = true;
     try {
       const r = await db.rpc('waiter_cancel_item', { p_pin: PIN(), p_order: bill.id, p_product: it.id, p_qty: 1 });
-      toast(`❌ ${it.name} × 1 otkaz qilindi`);
+      toast(`❌ ${it.name} × ${isKg(it) ? qtyText(it) : 1} otkaz qilindi`);
       bill = r.status === 'cancelled' ? null : r; renderBill(); loadMine();
     } catch (err) { ot.disabled = false; if (!pinError(err)) toast(err.message, 'err'); }
   }
@@ -272,6 +272,7 @@ $('#chips').addEventListener('click', e => {
 
 function qtyControl(p) {
   const q = cart[p.id] || 0;
+  if (isKg(p)) return kgControl(p, q);
   return q
     ? `<div class="qty"><button data-a="minus" data-id="${p.id}">−</button><span>${q}</span><button class="plus" data-a="plus" data-id="${p.id}">+</button></div>`
     : `<button class="add" data-a="plus" data-id="${p.id}">+</button>`;
@@ -283,11 +284,22 @@ function renderGrid() {
       <div class="pimg">${productImage(p, MENU.categories)}</div>
       <div class="pbody">
         <div class="pname">${escapeHtml(p.name)}</div>
-        <div class="prow"><span class="price">${money(p.price)}</span><span data-ctl="${p.id}">${qtyControl(p)}</span></div>
+        <div class="prow"><span class="price">${priceText(p)}</span><span data-ctl="${p.id}">${qtyControl(p)}</span></div>
       </div>
     </article>`).join('');
 }
-document.addEventListener('click', e => {
+document.addEventListener('click', async e => {
+  const k = e.target.closest('[data-kg]');
+  if (k) {
+    const p = MENU.products.find(x => x.id === k.dataset.kg); if (!p) return;
+    const v = await pickWeight(p, cart[p.id]);
+    if (v === null) return;
+    if (v) cart[p.id] = v; else delete cart[p.id];
+    const ctl = $(`[data-ctl="${p.id}"]`); if (ctl) ctl.innerHTML = qtyControl(p);
+    renderCartBar();
+    if ($('#sheet').classList.contains('show')) renderCart();
+    return;
+  }
   const b = e.target.closest('[data-a]'); if (!b) return;
   const id = b.dataset.id;
   cart[id] = Math.max(0, Math.min(99, (cart[id] || 0) + (b.dataset.a === 'plus' ? 1 : -1)));
@@ -299,9 +311,9 @@ document.addEventListener('click', e => {
 });
 
 const cartItems = () => Object.entries(cart).map(([id, qty]) => ({ p: MENU.products.find(x => x.id === id), qty })).filter(x => x.p);
-const total = () => cartItems().reduce((s, x) => s + x.p.price * x.qty, 0);
+const total = () => cartItems().reduce((s, x) => s + Math.round(x.p.price * x.qty), 0);
 function renderCartBar() {
-  const n = cartItems().reduce((s, x) => s + x.qty, 0);
+  const n = cartItems().reduce((s, x) => s + (isKg(x.p) ? 1 : x.qty), 0);
   $('#cartCount').textContent = n; $('#cartTotal').textContent = money(total());
   const onMenu = table && !$('#tabNew').classList.contains('hidden');
   $('#cartbar').classList.toggle('show', !!(n && onMenu && !$('#sheet').classList.contains('show')));
@@ -320,8 +332,8 @@ function renderCart() {
     ${items.map(({ p, qty }) => `
       <div class="cline">
         <div class="thumb">${productImage(p, MENU.categories)}</div>
-        <div class="info"><div>${escapeHtml(p.name)}</div><div>${money(p.price * qty)}</div></div>
-        <div class="qty"><button data-a="minus" data-id="${p.id}">−</button><span>${qty}</span><button class="plus" data-a="plus" data-id="${p.id}">+</button></div>
+        <div class="info"><div>${escapeHtml(p.name)}</div><div>${money(Math.round(p.price * qty))}</div></div>
+        ${qtyControl(p)}
       </div>`).join('')}
     <div class="sumrow total"><span>Jami</span><span>${money(total())}</span></div>
     <div style="color:var(--muted);font-size:12px">+ ${MENU.settings.service_percent ?? 10}% xizmat haqi hisobga qo'shiladi</div>
@@ -361,7 +373,7 @@ function renderMine() {
     <div class="ocard">
       <div class="h"><b>Stol №${o.table_no}</b><span class="badge st-${o.status}">${STATUS_LABEL[o.status]}</span></div>
       <div style="color:var(--muted);font-size:13px;margin-bottom:6px">#${o.number} · ${timeOf(o.created_at)}</div>
-      <ul>${o.items.map(i => `<li><b>${escapeHtml(i.name)}</b> × ${i.qty}</li>`).join('')}</ul>
+      <ul>${o.items.map(i => `<li><b>${escapeHtml(i.name)}</b> × ${qtyText(i)}</li>`).join('')}</ul>
       ${o.note ? `<div style="margin-top:6px;font-size:13px">📝 ${escapeHtml(o.note)}</div>` : ''}
       <div style="display:flex;justify-content:space-between;margin-top:10px"><span class="tg" style="color:${tgLabel(o.telegram).ok ? 'var(--green)' : 'var(--red)'}">${escapeHtml(tgLabel(o.telegram).text)}</span><b class="price">${money(o.total)}</b></div>
       ${o.status !== 'cancelled' ? `<button class="btn btn-ghost btn-sm" style="margin-top:10px" data-receipt="${o.id}">🧾 Chek</button>` : ''}

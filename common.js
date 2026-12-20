@@ -166,7 +166,7 @@ function receiptHtml(o, s) {
     <hr>
     ${o.items.map(i => `
       <div class="item">${escapeHtml(i.name)}
-        <div class="row q"><span>${i.qty} × ${money(i.price)}</span><span>${money(i.price * i.qty)}</span></div>
+        <div class="row q"><span>${qtyText(i)} × ${money(i.price)}${isKg(i) ? '/kg' : ''}</span><span>${money(lineTotal(i))}</span></div>
       </div>`).join('')}
     <hr>
     <div class="row"><span>Taomlar:</span><span>${money(o.subtotal)}</span></div>
@@ -187,3 +187,69 @@ function printReceipt() {
   if (window.MillionAndroid && window.MillionAndroid.print) window.MillionAndroid.print();
   else window.print();
 }
+
+// ---- Kilogrammli taomlar ----
+const isKg = x => !!x && x.unit === 'kg';
+const fmtKg = q => (+q).toFixed(3).replace(/\.?0+$/, '');
+const qtyText = i => isKg(i) ? fmtKg(i.qty) + ' kg' : String(i.qty);
+const lineTotal = i => Math.round(i.price * i.qty);
+const priceText = p => money(p.price) + (isKg(p) ? ' / kg' : '');
+
+// Kilogramli mahsulot uchun miqdor tugmasi (savatda bo'lsa og'irligi ko'rinadi)
+function kgControl(p, q) {
+  return q
+    ? `<button class="kgbtn" data-kg="${p.id}">⚖ ${fmtKg(q)} kg</button>`
+    : `<button class="add" data-kg="${p.id}" aria-label="Og'irlik kiritish">+</button>`;
+}
+
+// Og'irlik kiritish oynasi. Natija: kg (son), 0 — olib tashlash, null — bekor
+function pickWeight(p, current) {
+  return new Promise(resolve => {
+    const wrap = document.createElement('div');
+    wrap.className = 'wpick';
+    wrap.innerHTML = `
+      <div class="wbox">
+        <div class="wtitle">${escapeHtml(p.name)}</div>
+        <div class="wsub">${priceText(p)}</div>
+        <label>Og'irligi (kg)</label>
+        <input type="number" inputmode="decimal" step="0.05" min="0.05" max="50" placeholder="Masalan: 0.75" value="${current ? fmtKg(current) : ''}">
+        <div class="wquick">${[0.25, 0.5, 0.75, 1, 1.5, 2].map(v => `<button type="button" data-v="${v}">${v}</button>`).join('')}</div>
+        <div class="wsum"></div>
+        <div class="wacts">
+          ${current ? `<button type="button" class="btn btn-red" data-act="remove">O'chirish</button>` : `<button type="button" class="btn btn-ghost" data-act="cancel">Bekor</button>`}
+          <button type="button" class="btn btn-gold" data-act="ok">Qo'shish</button>
+        </div>
+      </div>`;
+    document.body.appendChild(wrap);
+    const inp = wrap.querySelector('input'), sum = wrap.querySelector('.wsum');
+    const upd = () => { const v = parseFloat(String(inp.value).replace(',', '.')); sum.textContent = v > 0 ? '= ' + money(Math.round(v * p.price)) : ''; };
+    inp.addEventListener('input', upd); upd();
+    setTimeout(() => inp.focus(), 50);
+    const done = v => { wrap.remove(); resolve(v); };
+    wrap.addEventListener('click', e => {
+      if (e.target === wrap) return done(null);
+      const q = e.target.closest('[data-v]'); if (q) { inp.value = q.dataset.v; upd(); return; }
+      const a = e.target.closest('[data-act]'); if (!a) return;
+      if (a.dataset.act === 'cancel') return done(null);
+      if (a.dataset.act === 'remove') return done(0);
+      const v = Math.round(parseFloat(String(inp.value).replace(',', '.')) * 1000) / 1000;
+      if (!(v >= 0.05 && v <= 50)) { toast("Og'irlikni 0.05 dan 50 kg gacha kiriting", 'err'); return; }
+      done(v);
+    });
+  });
+}
+(() => {
+  const st = document.createElement('style');
+  st.textContent = `
+  .kgbtn { padding: 8px 10px; border-radius: 12px; background: var(--gold); color: #1a1408; font-weight: 700; font-size: 13px; white-space: nowrap; }
+  .wpick { position: fixed; inset: 0; z-index: 80; background: rgba(0,0,0,.65); display: grid; place-items: center; padding: 20px; animation: rise .2s both; }
+  .wbox { width: min(360px, 100%); background: var(--bg2); border: 1px solid var(--line); border-radius: 22px; padding: 20px; }
+  .wtitle { font-family: var(--display); font-size: 22px; }
+  .wsub { color: var(--gold2); font-weight: 600; margin-top: 2px; }
+  .wbox input { font-size: 22px; font-weight: 700; text-align: center; }
+  .wquick { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-top: 10px; }
+  .wquick button { padding: 10px 0; border-radius: 10px; background: var(--card); border: 1px solid var(--line); font-weight: 600; }
+  .wsum { text-align: center; font-size: 18px; font-weight: 700; color: var(--gold2); min-height: 26px; margin-top: 12px; }
+  .wacts { display: flex; gap: 8px; margin-top: 12px; } .wacts .btn { flex: 1; }`;
+  document.head.appendChild(st);
+})();

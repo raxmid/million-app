@@ -90,6 +90,7 @@ $('#search').addEventListener('input', renderGrid);
 
 function qtyControl(p) {
   const q = cart[p.id] || 0;
+  if (isKg(p)) return kgControl(p, q);
   return q
     ? `<div class="qty"><button data-a="minus" data-id="${p.id}">−</button><span>${q}</span><button class="plus" data-a="plus" data-id="${p.id}">+</button></div>`
     : `<button class="add" data-a="plus" data-id="${p.id}" aria-label="Qo'shish">+</button>`;
@@ -104,7 +105,7 @@ function renderGrid() {
       <div class="pbody">
         <div class="pname">${escapeHtml(p.name)}</div>
         <div class="pdesc">${escapeHtml(p.description)}</div>
-        <div class="prow"><span class="price">${money(p.price)}</span><span data-ctl="${p.id}">${qtyControl(p)}</span></div>
+        <div class="prow"><span class="price">${priceText(p)}</span><span data-ctl="${p.id}">${qtyControl(p)}</span></div>
       </div>
     </article>`).join('') : `<div class="empty" style="grid-column:1/-1">Hech narsa topilmadi</div>`;
 }
@@ -118,16 +119,28 @@ function change(id, d) {
   renderCartBar();
   if ($('#sheet').classList.contains('show') && $('#cartView')) renderCart();
 }
-document.addEventListener('click', e => {
+document.addEventListener('click', async e => {
+  const k = e.target.closest('[data-kg]');
+  if (k) {
+    const p = MENU.products.find(x => x.id === k.dataset.kg); if (!p) return;
+    const v = await pickWeight(p, cart[p.id]);
+    if (v === null) return;
+    if (v) cart[p.id] = v; else delete cart[p.id];
+    saveCart();
+    const ctl = $(`[data-ctl="${p.id}"]`); if (ctl) ctl.innerHTML = qtyControl(p);
+    renderCartBar();
+    if ($('#sheet').classList.contains('show') && $('#cartView')) renderCart();
+    return;
+  }
   const b = e.target.closest('[data-a]'); if (!b) return;
   change(b.dataset.id, b.dataset.a === 'plus' ? 1 : -1);
 });
 
 const cartItems = () => Object.entries(cart).map(([id, qty]) => ({ p: MENU.products.find(x => x.id === id), qty })).filter(x => x.p);
-const subtotal = () => cartItems().reduce((s, x) => s + x.p.price * x.qty, 0);
+const subtotal = () => cartItems().reduce((s, x) => s + Math.round(x.p.price * x.qty), 0);
 
 function renderCartBar() {
-  const n = cartItems().reduce((s, x) => s + x.qty, 0);
+  const n = cartItems().reduce((s, x) => s + (isKg(x.p) ? 1 : x.qty), 0);
   $('#cartCount').textContent = n;
   $('#cartTotal').textContent = money(subtotal());
   $('#cartbar').classList.toggle('show', n > 0 && !$('#sheet').classList.contains('show'));
@@ -149,8 +162,8 @@ function renderCart() {
       ${items.map(({ p, qty }) => `
         <div class="cline">
           <div class="thumb">${productImage(p, MENU.categories)}</div>
-          <div class="info"><div>${escapeHtml(p.name)}</div><div>${money(p.price)}</div></div>
-          <div class="qty"><button data-a="minus" data-id="${p.id}">−</button><span>${qty}</span><button class="plus" data-a="plus" data-id="${p.id}">+</button></div>
+          <div class="info"><div>${escapeHtml(p.name)}</div><div>${isKg(p) ? money(Math.round(p.price * qty)) : money(p.price)}</div></div>
+          ${qtyControl(p)}
         </div>`).join('')}
       <div style="margin-top:12px">
         <div class="sumrow"><span>Taomlar</span><span>${money(subtotal())}</span></div>

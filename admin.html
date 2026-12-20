@@ -266,7 +266,7 @@ function renderOrders() {
       </div>
       <div class="sub">#${o.number} · ${timeOf(o.created_at)} · ${o.type === 'dine-in' ? '🤵 ' + escapeHtml(o.waiter_name) : '<span class="type">Onlayn</span>'}</div>
       ${o.type === 'delivery' ? `<div class="sub">👤 ${escapeHtml(o.customer_name)} · <a href="tel:${escapeHtml(o.customer_phone)}">${escapeHtml(o.customer_phone)}</a><br>📍 ${escapeHtml(o.customer_address)}</div>` : ''}
-      <ul>${o.items.map(i => `<li><b>${escapeHtml(i.name)}</b> × ${i.qty} <span class="sub">· ${money(i.price * i.qty)}</span></li>`).join('')}</ul>
+      <ul>${o.items.map(i => `<li><b>${escapeHtml(i.name)}</b> × ${qtyText(i)} <span class="sub">· ${money(lineTotal(i))}</span></li>`).join('')}</ul>
       ${o.note ? `<div class="sub">📝 ${escapeHtml(o.note)}</div>` : ''}
       ${o.delivery_fee ? `<div class="sub">🚚 Yetkazish: ${money(o.delivery_fee)}</div>` : ''}
       ${o.service_fee ? `<div class="sub">🛎 Xizmat haqi ${o.service_percent}%: ${money(o.service_fee)}</div>` : ''}
@@ -335,7 +335,7 @@ function renderProducts() {
     <article class="pcard ${p.available ? '' : 'off'}" data-id="${p.id}">
       <div class="pimg">${productImage(p, D.categories)}</div>
       <div class="pbody"><div class="pname">${escapeHtml(p.name)}</div><div class="pdesc">${escapeHtml(p.description)}</div>
-      <div class="prow"><span class="price">${money(p.price)}</span>${p.available ? '' : '<span class="badge st-cancelled">Mavjud emas</span>'}</div></div>
+      <div class="prow"><span class="price">${priceText(p)}</span>${p.available ? '' : '<span class="badge st-cancelled">Mavjud emas</span>'}</div></div>
     </article>`).join('') : `<div class="empty" style="grid-column:1/-1">Mahsulot yo'q</div>`;
 }
 $('#pchips').addEventListener('click', e => { const b = e.target.closest('.chip'); if (b) { pcat = b.dataset.c; renderProducts(); } });
@@ -362,6 +362,7 @@ function productForm(p) {
         <div><label>Narxi (so'm)</label><input name="price" type="number" min="0" step="500" required value="${p?.price ?? ''}"></div>
         <div><label>Kategoriya</label><select name="category_id" required>${D.categories.map(c => `<option value="${c.id}" ${(p ? p.category_id : pcat) === c.id ? 'selected' : ''}>${escapeHtml(c.emoji)} ${escapeHtml(c.name)}</option>`).join('')}</select></div>
       </div>
+      <label>Qanday sotiladi</label><select name="unit"><option value="dona">Dona (soni bilan)</option><option value="kg" ${isKg(p) ? 'selected' : ''}>Kilogramm (narx 1 kg uchun)</option></select>
       <label>Tavsif</label><textarea name="description" rows="2" maxlength="300">${escapeHtml(p?.description || '')}</textarea>
       <label class="switch"><input type="checkbox" name="available" ${!p || p.available ? 'checked' : ''}> Sotuvda mavjud</label>
       <div class="row" style="margin-top:18px">
@@ -390,6 +391,7 @@ function productForm(p) {
     try {
       const row = {
         name: f.name.value.trim(), price: Math.round(Number(f.price.value)), category_id: f.category_id.value,
+        ...('unit' in (D.products[0] || { unit: 1 }) ? { unit: f.unit.value } : {}),
         description: f.description.value, available: f.available.checked,
       };
       if (file.files[0]) {
